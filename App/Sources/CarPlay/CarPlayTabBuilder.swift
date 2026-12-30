@@ -71,11 +71,10 @@ public final class CarPlayTabBuilder {
 
     /// Asynchronously refreshes all 4 root tabs from `AppDatabase` and `OfflineCacheManager`.
     public func refreshAllTabs() async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in await self.refreshHomeTab() }
-            group.addTask { @MainActor in await self.refreshPlaylistsTab() }
-            group.addTask { @MainActor in await self.refreshOfflineTab() }
-        }
+        async let homeTask: Void = refreshHomeTab()
+        async let playlistsTask: Void = refreshPlaylistsTab()
+        async let offlineTask: Void = refreshOfflineTab()
+        _ = await (homeTask, playlistsTask, offlineTask)
     }
 
     // MARK: - Tab 1: Home (Recently Played & Quick Mixes)
