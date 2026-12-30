@@ -884,13 +884,6 @@ public struct HeaderOnlyTagReader: Sendable {
             | UInt32(data[index + 3])
     }
 
-    private static func readUInt32BE(_ data: Data.SubSequence, at index: Int) -> UInt32 {
-        (UInt32(data[index]) << 24)
-            | (UInt32(data[index + 1]) << 16)
-            | (UInt32(data[index + 2]) << 8)
-            | UInt32(data[index + 3])
-    }
-
     private static func readUInt32LE(_ data: Data.SubSequence, at index: Int) -> UInt32 {
         UInt32(data[index])
             | (UInt32(data[index + 1]) << 8)
