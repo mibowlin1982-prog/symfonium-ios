@@ -190,26 +190,23 @@ public enum DefaultServerConnectionTester {
             )
             let gate = ContinuationGate()
 
-            let timeoutWork = DispatchWorkItem {
+            let queue = DispatchQueue(label: "com.symfonium.ios.server-probe")
+            queue.asyncAfter(deadline: .now() + timeout) {
                 if gate.tryComplete() {
                     connection.cancel()
                     continuation.resume(returning: .failed)
                 }
             }
-            let queue = DispatchQueue(label: "com.symfonium.ios.server-probe")
-            queue.asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
 
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
                     if gate.tryComplete() {
-                        timeoutWork.cancel()
                         connection.cancel()
                         continuation.resume(returning: .connected)
                     }
                 case .failed, .cancelled:
                     if gate.tryComplete() {
-                        timeoutWork.cancel()
                         continuation.resume(returning: .failed)
                     }
                 default:
