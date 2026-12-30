@@ -182,16 +182,19 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
 
         ringBuffer.reset()
 
+        let resolvedTempURL = tempURL
+        let resolvedWriteHandle = writeHandle
+
         state.withLock { state in
             state.mode = .remoteStreaming
             state.totalLength = resolvedLength
             state.readOffset = 0
             state.prefetchOffset = 0
             state.lastError = nil
-            state.writeThroughTempURL = tempURL
-            state.writeThroughHandle = writeHandle
+            state.writeThroughTempURL = resolvedTempURL
+            state.writeThroughHandle = resolvedWriteHandle
             state.writeThroughOffset = 0
-            state.writeThroughEligible = (writeHandle != nil)
+            state.writeThroughEligible = (resolvedWriteHandle != nil)
         }
 
         startPrefetchLoop(fromOffset: 0)
@@ -470,11 +473,12 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
         var nextOffset = startOffset
 
         while !Task.isCancelled {
+            let offsetSnapshot = nextOffset
             let shouldContinue = state.withLock { state -> Bool in
                 guard case .remoteStreaming = state.mode, state.generation == generation else {
                     return false
                 }
-                if state.totalLength > 0 && nextOffset >= state.totalLength {
+                if state.totalLength > 0 && offsetSnapshot >= state.totalLength {
                     return false
                 }
                 return true
@@ -540,10 +544,11 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
 
                 appendToWriteThroughIfEligible(chunk, at: nextOffset, generation: generation)
                 nextOffset += Int64(chunk.count)
+                let updatedPrefetchOffset = nextOffset
 
                 state.withLock { state in
                     if state.generation == generation {
-                        state.prefetchOffset = nextOffset
+                        state.prefetchOffset = updatedPrefetchOffset
                     }
                 }
 
