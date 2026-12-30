@@ -90,7 +90,7 @@ private final class AMSMB2ClientSessionAdapter: SMBClientSession, @unchecked Sen
     }
 
     func disconnectShare() async {
-        await manager.disconnectShare()
+        try? await manager.disconnectShare()
     }
 
     func listDirectory(atPath path: String) async throws -> [RemoteFileEntry] {
@@ -191,7 +191,7 @@ public actor SMBProvider: RemoteMediaProvider {
             timeoutSeconds: profile.connectionTimeoutSeconds,
             onStateChange: stateHandler
         ) { attemptTimeout in
-            let session = try self.createSession(endpoint: endpoint, timeout: attemptTimeout)
+            let session = try await self.createSession(endpoint: endpoint, timeout: attemptTimeout)
             let discoveredShares = try await session.listShares()
             let (targetShare, _) = Self.splitShareAndRelativePath(
                 requestedPath: self.profile.basePath,
@@ -199,11 +199,8 @@ public actor SMBProvider: RemoteMediaProvider {
             )
             if let targetShare {
                 try await session.connectShare(name: targetShare)
-                self.connectedShare = targetShare
             }
-            self.activeEndpoint = endpoint
-            self.activeSession = session
-            self.lastActivityAt = Date()
+            await self.activateSession(session, endpoint: endpoint, connectedShare: targetShare)
             return discoveredShares
         }
 
@@ -442,10 +439,25 @@ public actor SMBProvider: RemoteMediaProvider {
             ) { _ in
                 let (session, activeShare) = try await self.ensureSession(share: share, forceReconnect: true)
                 let result = try await operation(session, activeShare)
-                self.lastActivityAt = Date()
+                await self.touchActivity()
                 return result
             }
         }
+    }
+
+    private func activateSession(
+        _ session: any SMBClientSession,
+        endpoint: ResolvedEndpoint,
+        connectedShare: String?
+    ) {
+        self.activeSession = session
+        self.activeEndpoint = endpoint
+        self.connectedShare = connectedShare
+        self.lastActivityAt = Date()
+    }
+
+    private func touchActivity() {
+        self.lastActivityAt = Date()
     }
 
     private func ensureSession(
