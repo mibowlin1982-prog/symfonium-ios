@@ -73,7 +73,13 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
 
     // MARK: - CPNowPlayingTemplateObserver
 
-    public func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+    nonisolated public func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+        Task { @MainActor [weak self] in
+            self?.handleUpNextButtonTapped()
+        }
+    }
+
+    private func handleUpNextButtonTapped() {
         guard let interfaceController, let playerEngine else { return }
         let queueItems = Array(playerEngine.queue.items.prefix(CPListTemplate.maximumItemCount))
         let currentIndex = playerEngine.queue.currentIndex
@@ -103,7 +109,13 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
         interfaceController.pushTemplate(upNextTemplate, animated: true, completion: nil)
     }
 
-    public func nowPlayingTemplateAlbumArtistButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+    nonisolated public func nowPlayingTemplateAlbumArtistButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+        Task { @MainActor [weak self] in
+            self?.handleAlbumArtistButtonTapped()
+        }
+    }
+
+    private func handleAlbumArtistButtonTapped() {
         guard let interfaceController,
               let database,
               let currentTrack = playerEngine?.currentTrack else {
