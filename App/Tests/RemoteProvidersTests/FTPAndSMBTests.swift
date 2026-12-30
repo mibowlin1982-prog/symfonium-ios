@@ -359,15 +359,20 @@ private actor ConcurrencyTracker {
     }
 }
 
+private final class MockDataBox: @unchecked Sendable {
+    var data = Data()
+}
+
 private final class MockFTPDataChannel: FTPDataChannel, @unchecked Sendable {
-    private let data: Data
+    private let box: MockDataBox
     private var offset = 0
 
-    init(data: Data) {
-        self.data = data
+    init(box: MockDataBox) {
+        self.box = box
     }
 
     func readChunk(maxLength: Int) async throws -> Data? {
+        let data = box.data
         guard offset < data.count else { return nil }
         let end = min(data.count, offset + maxLength)
         let chunk = data.subdata(in: offset..<end)
@@ -376,6 +381,7 @@ private final class MockFTPDataChannel: FTPDataChannel, @unchecked Sendable {
     }
 
     func readAll(maxBytes: Int?) async throws -> Data {
+        let data = box.data
         guard offset < data.count else { return Data() }
         let limit = maxBytes ?? (data.count - offset)
         let end = min(data.count, offset + limit)
@@ -395,7 +401,7 @@ private actor MockFTPSession: FTPClientSession {
     private let readDelayNanoseconds: UInt64
 
     private var pendingOffset: Int64 = 0
-    private var nextDataPayload = Data()
+    private var nextDataBox = MockDataBox()
     private var entered = false
 
     init(
@@ -456,7 +462,7 @@ private actor MockFTPSession: FTPClientSession {
                 return FTPReply(code: 550, message: "550 File not found")
             }
             let start = min(Int(pendingOffset), data.count)
-            nextDataPayload = data.subdata(in: start..<data.count)
+            nextDataBox.data = data.subdata(in: start..<data.count)
             pendingOffset = 0
             return FTPReply(code: 150, message: "150 Opening BINARY mode data connection")
         }
@@ -464,11 +470,11 @@ private actor MockFTPSession: FTPClientSession {
             if !supportsMLSD {
                 return FTPReply(code: 502, message: "502 MLSD not implemented")
             }
-            nextDataPayload = Data()
+            nextDataBox.data = Data()
             return FTPReply(code: 150, message: "150 Opening MLSD")
         }
         if command.hasPrefix("LIST ") {
-            nextDataPayload = Data(unixListOutput.utf8)
+            nextDataBox.data = Data(unixListOutput.utf8)
             return FTPReply(code: 150, message: "150 Opening LIST")
         }
         return FTPReply(code: 200, message: "200 OK")
@@ -477,7 +483,9 @@ private actor MockFTPSession: FTPClientSession {
     func upgradeControlToTLS(timeout: TimeInterval) async throws {}
 
     func openDataChannel(host: String, port: Int, useTLS: Bool, timeout: TimeInterval) async throws -> any FTPDataChannel {
-        MockFTPDataChannel(data: nextDataPayload)
+        let box = MockDataBox()
+        nextDataBox = box
+        return MockFTPDataChannel(box: box)
     }
 
     func readReply(timeout: TimeInterval) async throws -> FTPReply {
