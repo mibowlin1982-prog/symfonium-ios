@@ -43,16 +43,6 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode project and run Simulator build check
-        run: |
-          xcodegen generate
-          xcodebuild -project SymfoniumIOS.xcodeproj \
-            -scheme "$SCHEME" \
-            -destination "generic/platform=iOS Simulator" \
-            -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
       - name: Run Swift Package unit tests on iOS Simulator
         run: |
           SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[-1]['udid'] if devs else '')")
@@ -64,6 +54,16 @@ jobs:
           xcodebuild test \
             -scheme SymfoniumPlayer-Package \
             -destination "platform=iOS Simulator,id=$SIM_ID"
+
+      - name: Generate Xcode project and run Simulator build check
+        run: |
+          xcodegen generate
+          xcodebuild -project SymfoniumIOS.xcodeproj \
+            -scheme "$SCHEME" \
+            -destination "generic/platform=iOS Simulator" \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build
 
   build-ipa:
     name: Build Unsigned IPA (${{ inputs.include_carplay_entitlement && 'CarPlay' || 'Standard Sideload' }})
