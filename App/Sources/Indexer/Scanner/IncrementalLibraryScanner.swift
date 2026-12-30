@@ -292,11 +292,13 @@ public actor IncrementalLibraryScanner {
         }
 
         // 5. Persist changes atomically in GRDB.
+        let addedSnapshot = addedTracks
+        let updatedSnapshot = updatedTracks
         try await database.dbWriter.write { db in
-            for track in addedTracks {
+            for track in addedSnapshot {
                 try track.insert(db)
             }
-            for track in updatedTracks {
+            for track in updatedSnapshot {
                 try track.update(db)
             }
             for track in deletedTracks {
