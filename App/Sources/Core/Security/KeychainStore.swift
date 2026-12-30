@@ -19,10 +19,15 @@ public enum KeychainError: Error, Sendable, Equatable {
     case unhandledStatus(OSStatus)
 }
 
+/// Abstraction for loading server credentials (implemented by `KeychainStore` and test doubles).
+public protocol ServerCredentialStoring: Sendable {
+    func loadCredentials(forServerID serverID: UUID) throws -> ServerCredentials?
+}
+
 /// Thread-safe Keychain wrapper using `Security.framework`.
 /// All items are stored with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
 /// and are never persisted to `UserDefaults` or SQLite.
-public struct KeychainStore: Sendable {
+public struct KeychainStore: ServerCredentialStoring, Sendable {
     public let service: String
 
     public init(service: String = "com.symfonium.ios.credentials") {

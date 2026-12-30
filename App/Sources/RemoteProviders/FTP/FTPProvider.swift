@@ -554,7 +554,7 @@ public actor FTPProvider: RemoteMediaProvider {
     public nonisolated let disallowGuestLogin: Bool
 
     private let endpointResolver: EndpointResolver
-    private let keychainStore: KeychainStore
+    private let keychainStore: any ServerCredentialStoring
     private let limiter: FTPConnectionLimiter
     private let sessionFactory: FTPClientSessionFactory
     private let stateHandler: RemoteConnectionStateHandler?
@@ -565,7 +565,7 @@ public actor FTPProvider: RemoteMediaProvider {
     public init(
         profile: ServerProfile,
         endpointResolver: EndpointResolver = EndpointResolver(),
-        keychainStore: KeychainStore = KeychainStore(),
+        keychainStore: any ServerCredentialStoring = KeychainStore(),
         disallowGuestLogin: Bool? = nil,
         sessionFactory: FTPClientSessionFactory? = nil,
         onStateChange: RemoteConnectionStateHandler? = nil

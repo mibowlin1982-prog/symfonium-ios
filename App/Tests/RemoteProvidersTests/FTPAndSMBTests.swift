@@ -3,6 +3,10 @@ import Foundation
 import XCTest
 @testable import RemoteProviders
 
+private struct InMemoryCredentialStore: ServerCredentialStoring {
+    func loadCredentials(forServerID serverID: UUID) throws -> ServerCredentials? { nil }
+}
+
 final class FTPAndSMBTests: XCTestCase {
 
     // MARK: - FTP MLSD Parsing
@@ -103,7 +107,7 @@ final class FTPAndSMBTests: XCTestCase {
             let provider = FTPProvider(
                 profile: profile,
                 endpointResolver: resolver,
-                keychainStore: KeychainStore(service: "com.symfonium.tests.\(UUID().uuidString)"),
+                keychainStore: InMemoryCredentialStore(),
                 sessionFactory: { MockFTPSession(files: [:]) }
             )
 
@@ -143,7 +147,7 @@ final class FTPAndSMBTests: XCTestCase {
         let provider = FTPProvider(
             profile: profile,
             endpointResolver: resolver,
-            keychainStore: KeychainStore(service: "com.symfonium.tests.\(UUID().uuidString)"),
+            keychainStore: InMemoryCredentialStore(),
             sessionFactory: {
                 MockFTPSession(
                     files: ["/music/test.flac": sampleData],
@@ -190,7 +194,7 @@ final class FTPAndSMBTests: XCTestCase {
         let provider = FTPProvider(
             profile: profile,
             endpointResolver: resolver,
-            keychainStore: KeychainStore(service: "com.symfonium.tests.\(UUID().uuidString)"),
+            keychainStore: InMemoryCredentialStore(),
             sessionFactory: {
                 MockFTPSession(files: ["/music/sample.flac": payload])
             }
@@ -237,7 +241,7 @@ final class FTPAndSMBTests: XCTestCase {
         let provider = FTPProvider(
             profile: profile,
             endpointResolver: resolver,
-            keychainStore: KeychainStore(service: "com.symfonium.tests.\(UUID().uuidString)"),
+            keychainStore: InMemoryCredentialStore(),
             sessionFactory: {
                 MockFTPSession(
                     files: [:],
@@ -303,7 +307,7 @@ final class FTPAndSMBTests: XCTestCase {
         let smb = SMBProvider(
             profile: profile,
             endpointResolver: resolver,
-            keychainStore: KeychainStore(service: "com.symfonium.tests.\(UUID().uuidString)"),
+            keychainStore: InMemoryCredentialStore(),
             sessionFactory: { _, _, _ in mockSession }
         )
 

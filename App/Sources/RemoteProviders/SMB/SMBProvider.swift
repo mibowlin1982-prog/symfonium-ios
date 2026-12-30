@@ -151,7 +151,7 @@ public actor SMBProvider: RemoteMediaProvider {
     public nonisolated let profile: ServerProfile
 
     private let endpointResolver: EndpointResolver
-    private let keychainStore: KeychainStore
+    private let keychainStore: any ServerCredentialStoring
     private let sessionFactory: SMBClientSessionFactory
     private let stateHandler: RemoteConnectionStateHandler?
     private let idleTimeoutSeconds: TimeInterval
@@ -165,7 +165,7 @@ public actor SMBProvider: RemoteMediaProvider {
     public init(
         profile: ServerProfile,
         endpointResolver: EndpointResolver = EndpointResolver(),
-        keychainStore: KeychainStore = KeychainStore(),
+        keychainStore: any ServerCredentialStoring = KeychainStore(),
         idleTimeoutSeconds: TimeInterval = 120.0,
         sessionFactory: SMBClientSessionFactory? = nil,
         onStateChange: RemoteConnectionStateHandler? = nil
