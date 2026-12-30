@@ -1,7 +1,7 @@
 import AudioEngine
 import Core
 import Foundation
-import GoogleCast
+@preconcurrency import GoogleCast
 import Indexer
 import MediaPlayer
 import Observation
@@ -325,50 +325,60 @@ public final class CastSessionCoordinator {
 
 // MARK: - Weak NSObject Bridge (Prevents Retain Cycles)
 
-private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, GCKRemoteMediaClientListener, GCKDiscoveryManagerListener {
+private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, GCKRemoteMediaClientListener, GCKDiscoveryManagerListener, @unchecked Sendable {
     weak var owner: CastSessionCoordinator?
 
     func didUpdateDeviceList() {
-        Task { @MainActor [weak self] in
-            self?.owner?.refreshDiscoveredDevices()
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.refreshDiscoveredDevices()
         }
     }
 
     func sessionManager(_ sessionManager: GCKSessionManager, didStart session: GCKSession) {
         guard let castSession = session as? GCKCastSession else { return }
-        Task { @MainActor [weak self] in
-            self?.owner?.handleSessionStarted(castSession)
+        nonisolated(unsafe) let sessionRef = castSession
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleSessionStarted(sessionRef)
         }
     }
 
     func sessionManager(_ sessionManager: GCKSessionManager, didResumeSession session: GCKSession) {
         guard let castSession = session as? GCKCastSession else { return }
-        Task { @MainActor [weak self] in
-            self?.owner?.handleSessionStarted(castSession)
+        nonisolated(unsafe) let sessionRef = castSession
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleSessionStarted(sessionRef)
         }
     }
 
     func sessionManager(_ sessionManager: GCKSessionManager, didEnd session: GCKSession, withError error: Error?) {
-        Task { @MainActor [weak self] in
-            self?.owner?.handleSessionEnded(error: error)
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleSessionEnded(error: error)
         }
     }
 
     func sessionManager(_ sessionManager: GCKSessionManager, didFailToStart session: GCKSession, withError error: Error) {
-        Task { @MainActor [weak self] in
-            self?.owner?.handleSessionEnded(error: error)
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleSessionEnded(error: error)
         }
     }
 
     func sessionManager(_ sessionManager: GCKSessionManager, didUpdate device: GCKDevice, volume: Float) {
-        Task { @MainActor [weak self] in
-            self?.owner?.handleDeviceVolumeUpdated(volume)
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleDeviceVolumeUpdated(volume)
         }
     }
 
     func remoteMediaClient(_ client: GCKRemoteMediaClient, didUpdate mediaStatus: GCKMediaStatus?) {
-        Task { @MainActor [weak self] in
-            self?.owner?.handleMediaStatusUpdated(mediaStatus)
+        nonisolated(unsafe) let statusRef = mediaStatus
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleMediaStatusUpdated(statusRef)
         }
     }
 }
