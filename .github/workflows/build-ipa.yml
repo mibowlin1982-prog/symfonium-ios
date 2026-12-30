@@ -1,0 +1,173 @@
+name: Build iOS IPA & Run Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_carplay_entitlement:
+        description: >-
+          Include com.apple.developer.carplay-audio entitlement (requires an approved
+          Apple Developer CarPlay provisioning profile; leave false for AltStore /
+          SideStore / free Apple ID sideloading).
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: SymfoniumIOS
+  SCHEME: SymfoniumIOS
+  ARCHIVE_PATH: build/SymfoniumIOS.xcarchive
+
+jobs:
+  unit-tests:
+    name: iOS Simulator Build & Unit Tests
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project and run Simulator build check
+        run: |
+          xcodegen generate
+          xcodebuild -project SymfoniumIOS.xcodeproj \
+            -scheme "$SCHEME" \
+            -destination "generic/platform=iOS Simulator" \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Run Swift Package unit tests on iOS Simulator
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[-1]['udid'] if devs else '')")
+          if [ -z "$SIM_ID" ]; then
+            echo "::error::No available iPhone Simulator found"
+            exit 1
+          fi
+          echo "Using Simulator ID: $SIM_ID"
+          xcodebuild test \
+            -scheme SymfoniumPlayer-Package \
+            -destination "platform=iOS Simulator,id=$SIM_ID"
+
+  build-ipa:
+    name: Build Unsigned IPA (${{ inputs.include_carplay_entitlement && 'CarPlay' || 'Standard Sideload' }})
+    needs: unit-tests
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen & generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Configure version and entitlements
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="dev-${GITHUB_RUN_NUMBER}"
+          fi
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.include_carplay_entitlement }}" == "true" ]]; then
+            ENTITLEMENTS_FILE="App/Resources/App-CarPlay.entitlements"
+          else
+            ENTITLEMENTS_FILE="App/Resources/App-Standard.entitlements"
+          fi
+
+          if [ ! -f "$ENTITLEMENTS_FILE" ]; then
+            echo "::error::Missing entitlements file: $ENTITLEMENTS_FILE"
+            exit 1
+          fi
+
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "ENTITLEMENTS_FILE=$ENTITLEMENTS_FILE" >> "$GITHUB_ENV"
+          echo "Building version=$VERSION with entitlements=$ENTITLEMENTS_FILE"
+
+      - name: Build unsigned iOS archive
+        run: |
+          xcodebuild archive \
+            -project SymfoniumIOS.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE_PATH" \
+            CODE_SIGN_ENTITLEMENTS="$ENTITLEMENTS_FILE" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Verify dynamic framework embedding and package IPA
+        run: |
+          APP_BUNDLE="$ARCHIVE_PATH/Products/Applications/${APP_NAME}.app"
+          if [ ! -d "$APP_BUNDLE" ]; then
+            echo "::error::Expected app bundle not found at $APP_BUNDLE"
+            exit 1
+          fi
+
+          FRAMEWORKS_DIR="$APP_BUNDLE/Frameworks"
+          if [ ! -d "$FRAMEWORKS_DIR" ]; then
+            echo "::error::Frameworks directory missing in $APP_BUNDLE (dynamic frameworks not embedded; app will crash with dyld: Library not loaded)"
+            exit 1
+          fi
+
+          echo "Embedded frameworks in $FRAMEWORKS_DIR:"
+          ls -la "$FRAMEWORKS_DIR"
+
+          if ! find "$FRAMEWORKS_DIR" -maxdepth 2 \( -iname "*AMSMB2*" -o -iname "*libsmb2*" \) | grep -q .; then
+            echo "::error::AMSMB2 / libsmb2 dynamic framework not found in $FRAMEWORKS_DIR"
+            exit 1
+          fi
+
+          if [ ! -d "$FRAMEWORKS_DIR/GoogleCast.framework" ] && ! find "$FRAMEWORKS_DIR" -maxdepth 2 -iname "*GoogleCast*" | grep -q .; then
+            echo "::error::GoogleCast.framework not found in $FRAMEWORKS_DIR"
+            exit 1
+          fi
+
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_BUNDLE" "build/ipa/Payload/${APP_NAME}.app"
+
+          IPA_NAME="${APP_NAME}-${VERSION}.ipa"
+          (cd build/ipa && zip -qry "../${IPA_NAME}" Payload)
+          echo "IPA_PATH=build/${IPA_NAME}" >> "$GITHUB_ENV"
+          ls -lh "build/${IPA_NAME}"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}
+          path: ${{ env.IPA_PATH }}
+          if-no-files-found: error
+
+      - name: Upload GitHub Release asset
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.IPA_PATH }}

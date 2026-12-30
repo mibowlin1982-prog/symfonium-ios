@@ -1,0 +1,310 @@
+import Core
+import Foundation
+import GRDB
+import XCTest
+@testable import Indexer
+
+final class ScannerAndSmartPlaylistTests: XCTestCase {
+
+    // MARK: - SynologyExclusionFilter Tests
+
+    func testSynologyExclusionFilterSkipsSystemEntriesAndUnsupportedFiles() {
+        let filter = SynologyExclusionFilter()
+
+        // Excluded Synology / macOS entries
+        XCTAssertTrue(filter.shouldExclude(name: "@eaDir"))
+        XCTAssertTrue(filter.shouldExclude(name: "#recycle"))
+        XCTAssertTrue(filter.shouldExclude(name: "@SynoResource"))
+        XCTAssertTrue(filter.shouldExclude(name: "@tmp"))
+        XCTAssertTrue(filter.shouldExclude(name: ".DS_Store"))
+        XCTAssertTrue(filter.shouldExclude(name: "._track.flac"))
+        XCTAssertTrue(filter.shouldExclude(path: "/music/Album/@eaDir/SYNOFILE_THUMB_M.jpg"))
+        XCTAssertTrue(filter.shouldExclude(path: "/music/#recycle/01 Old.flac"))
+        XCTAssertTrue(filter.shouldExclude(path: "/music/Album/._01 Song.flac"))
+
+        // Supported audio extensions
+        let supported = [
+            "track.flac", "track.ALAC", "track.m4a", "track.wav",
+            "track.aiff", "track.aif", "track.mp3", "track.aac",
+            "track.opus", "track.ogg", "track.dsf", "track.dff"
+        ]
+        for file in supported {
+            XCTAssertTrue(filter.isSupportedAudioFile(name: file), "Expected \(file) to be supported")
+        }
+
+        // Unsupported or excluded audio-like filenames
+        XCTAssertFalse(filter.isSupportedAudioFile(name: "._track.flac"))
+        XCTAssertFalse(filter.isSupportedAudioFile(name: "cover.jpg"))
+        XCTAssertFalse(filter.isSupportedAudioFile(name: "lyrics.lrc"))
+        XCTAssertFalse(filter.isSupportedAudioFile(name: "notes.txt"))
+        XCTAssertFalse(filter.isSupportedAudioFile(path: "/music/@eaDir/track.flac"))
+    }
+
+    // MARK: - IncrementalLibraryScanner Tests
+
+    func testIncrementalScannerAddedModifiedUnchangedAndDeleted() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let server = ServerProfile.synologyDS223Preset(
+            primaryLANHost: "192.168.1.50",
+            basePath: "/music",
+            username: "music"
+        )
+        try await db.dbWriter.write { database in
+            try server.insert(database)
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_700_001_000)
+
+        let source = MockRemoteScanSource(directories: [
+            "/music": [
+                RemoteScanEntry(name: "@eaDir", path: "/music/@eaDir", isDirectory: true),
+                RemoteScanEntry(name: "#recycle", path: "/music/#recycle", isDirectory: true),
+                RemoteScanEntry(name: "._ghost.flac", path: "/music/._ghost.flac", isDirectory: false, size: 4096),
+                RemoteScanEntry(name: "cover.jpg", path: "/music/cover.jpg", isDirectory: false, size: 2048),
+                RemoteScanEntry(name: "AlbumA", path: "/music/AlbumA", isDirectory: true)
+            ],
+            "/music/AlbumA": [
+                RemoteScanEntry(
+                    name: "01 One.flac",
+                    path: "/music/AlbumA/01 One.flac",
+                    isDirectory: false,
+                    size: 30_000_000,
+                    modifiedAt: t0,
+                    etag: "etag-1"
+                ),
+                RemoteScanEntry(
+                    name: "02 Two.mp3",
+                    path: "/music/AlbumA/02 Two.mp3",
+                    isDirectory: false,
+                    size: 8_000_000,
+                    modifiedAt: t0,
+                    etag: "etag-2"
+                )
+            ]
+        ])
+
+        let tagReader = MockAudioTagReader()
+        let scanner = IncrementalLibraryScanner(
+            profile: server,
+            source: source,
+            database: db,
+            tagReader: tagReader
+        )
+
+        // 1. Initial scan: 2 tracks added, Synology entries skipped
+        let firstResult = try await scanner.scan()
+        XCTAssertEqual(firstResult.addedCount, 2)
+        XCTAssertEqual(firstResult.updatedCount, 0)
+        XCTAssertEqual(firstResult.skippedCount, 0)
+        XCTAssertEqual(firstResult.deletedCount, 0)
+        XCTAssertTrue(firstResult.failedPaths.isEmpty)
+
+        // Mark track 01 as favorite with playCount = 7 to verify preservation on update
+        try await db.dbWriter.write { database in
+            try database.execute(
+                sql: "UPDATE tracks SET is_favorite = 1, play_count = 7 WHERE file_path = ?",
+                arguments: ["/music/AlbumA/01 One.flac"]
+            )
+        }
+
+        // 2. Second scan: 01 One.flac modified (new etag & size), 02 Two.mp3 deleted, 03 Three.m4a added
+        await source.setDirectories([
+            "/music": [
+                RemoteScanEntry(name: "AlbumA", path: "/music/AlbumA", isDirectory: true)
+            ],
+            "/music/AlbumA": [
+                RemoteScanEntry(
+                    name: "01 One.flac",
+                    path: "/music/AlbumA/01 One.flac",
+                    isDirectory: false,
+                    size: 31_000_000,
+                    modifiedAt: t1,
+                    etag: "etag-1-v2"
+                ),
+                RemoteScanEntry(
+                    name: "03 Three.m4a",
+                    path: "/music/AlbumA/03 Three.m4a",
+                    isDirectory: false,
+                    size: 12_000_000,
+                    modifiedAt: t1,
+                    etag: "etag-3"
+                )
+            ]
+        ])
+
+        let secondResult = try await scanner.scan()
+        XCTAssertEqual(secondResult.addedCount, 1)
+        XCTAssertEqual(secondResult.updatedCount, 1)
+        XCTAssertEqual(secondResult.skippedCount, 0)
+        XCTAssertEqual(secondResult.deletedCount, 1)
+
+        // 3. Third scan with no changes: all 2 tracks skipped
+        let thirdResult = try await scanner.scan()
+        XCTAssertEqual(thirdResult.addedCount, 0)
+        XCTAssertEqual(thirdResult.updatedCount, 0)
+        XCTAssertEqual(thirdResult.skippedCount, 2)
+        XCTAssertEqual(thirdResult.deletedCount, 0)
+
+        let storedTracks = try await db.dbWriter.read { database in
+            try Track.order(Column("file_path").asc).fetchAll(database)
+        }
+        XCTAssertEqual(storedTracks.map(\.filePath), [
+            "/music/AlbumA/01 One.flac",
+            "/music/AlbumA/03 Three.m4a"
+        ])
+        XCTAssertEqual(storedTracks.first?.isFavorite, true)
+        XCTAssertEqual(storedTracks.first?.playCount, 7)
+        XCTAssertEqual(storedTracks.first?.remoteETag, "etag-1-v2")
+    }
+
+    func testScannerRespectsProtocolConcurrencyCaps() async {
+        let db = try AppDatabase.makeInMemory()
+        let webdav = ServerProfile(
+            name: "WebDAV",
+            protocolType: .webdav,
+            primaryHost: "192.168.1.50",
+            maxConcurrentConnections: 10
+        )
+        let ftp = ServerProfile(
+            name: "FTP",
+            protocolType: .ftp,
+            primaryHost: "192.168.1.50",
+            maxConcurrentConnections: 10
+        )
+
+        let source = MockRemoteScanSource(directories: [:])
+        let webdavScanner = IncrementalLibraryScanner(profile: webdav, source: source, database: db)
+        let ftpScanner = IncrementalLibraryScanner(profile: ftp, source: source, database: db)
+
+        XCTAssertLessThanOrEqual(webdavScanner.maxConcurrentRequests, 4)
+        XCTAssertLessThanOrEqual(ftpScanner.maxConcurrentRequests, 2)
+    }
+
+    // MARK: - SmartPlaylistQueryBuilder Tests
+
+    func testSmartPlaylistQueryBuilderPredicatesAndSQLInjectionSafety() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let server = ServerProfile.synologyDS223Preset(primaryLANHost: "192.168.1.50")
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let tenDaysAgo = now.addingTimeInterval(-10 * 86_400)
+        let sixtyDaysAgo = now.addingTimeInterval(-60 * 86_400)
+
+        let matchingTrack = Track(
+            serverID: server.id,
+            title: "晴天",
+            artistName: "Jay Chou",
+            genre: "Mandopop",
+            filePath: "/Mandopop/01.flac",
+            audioFormat: "FLAC",
+            playCount: 8,
+            addedAt: tenDaysAgo
+        )
+        let oldTrack = Track(
+            serverID: server.id,
+            title: "Old Song",
+            artistName: "Jay Chou",
+            genre: "Mandopop",
+            filePath: "/Mandopop/02.flac",
+            audioFormat: "FLAC",
+            playCount: 10,
+            addedAt: sixtyDaysAgo
+        )
+        let lowPlayMP3 = Track(
+            serverID: server.id,
+            title: "Pop Hit",
+            artistName: "Artist B",
+            genre: "Mandopop",
+            filePath: "/Mandopop/03.mp3",
+            audioFormat: "MP3",
+            playCount: 2,
+            addedAt: tenDaysAgo
+        )
+
+        try await db.dbWriter.write { database in
+            try server.insert(database)
+            try matchingTrack.insert(database)
+            try oldTrack.insert(database)
+            try lowPlayMP3.insert(database)
+        }
+
+        // genre == "Mandopop" AND playCount > 4 AND addedAt within 30 days AND codec == "FLAC"
+        let rule = SmartPlaylistRule(
+            name: "Recent Mandopop FLAC",
+            matchMode: .all,
+            conditions: [
+                .init(field: .genre, op: .equals, value: .string("Mandopop")),
+                .init(field: .playCount, op: .greaterThan, value: .int(4)),
+                .init(field: .addedAt, op: .inLastDays, value: .int(30)),
+                .init(field: .audioFormat, op: .equals, value: .string("FLAC"))
+            ],
+            sortBy: .playCount,
+            sortOrder: .descending
+        )
+
+        let results = try await db.fetchTracks(for: rule, referenceDate: now)
+        XCTAssertEqual(results.map(\.id), [matchingTrack.id])
+
+        // SQL injection attempt in value must be bound as a literal parameter
+        let injectionRule = SmartPlaylistRule(
+            name: "Injection Test",
+            matchMode: .all,
+            conditions: [
+                .init(field: .genre, op: .equals, value: .string("' OR '1'='1"))
+            ]
+        )
+        let injectionResults = try await db.fetchTracks(for: injectionRule, referenceDate: now)
+        XCTAssertTrue(injectionResults.isEmpty)
+
+        // LIKE wildcard escaping in contains
+        let wildcardRule = SmartPlaylistRule(
+            name: "Wildcard Escape",
+            matchMode: .all,
+            conditions: [
+                .init(field: .title, op: .contains, value: .string("%"))
+            ]
+        )
+        let wildcardResults = try await db.fetchTracks(for: wildcardRule, referenceDate: now)
+        XCTAssertTrue(wildcardResults.isEmpty)
+    }
+}
+
+// MARK: - Test Doubles
+
+private actor MockRemoteScanSource: RemoteScanSource {
+    private var directories: [String: [RemoteScanEntry]]
+
+    init(directories: [String: [RemoteScanEntry]]) {
+        self.directories = directories
+    }
+
+    func setDirectories(_ directories: [String: [RemoteScanEntry]]) {
+        self.directories = directories
+    }
+
+    func listDirectory(path: String) async throws -> [RemoteScanEntry] {
+        directories[path] ?? []
+    }
+
+    func readRange(path: String, offset: Int64, length: Int) async throws -> Data {
+        Data()
+    }
+}
+
+private struct MockAudioTagReader: AudioTagReading {
+    func readTags(
+        path: String,
+        fileSize: Int64?,
+        readRange: @Sendable (Int64, Int) async throws -> Data
+    ) async throws -> ScannedAudioMetadata {
+        let fileName = (path as NSString).lastPathComponent
+        let title = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension.uppercased()
+        return ScannedAudioMetadata(
+            title: title,
+            artist: "Test Artist",
+            album: "Test Album",
+            audioFormat: ext
+        )
+    }
+}

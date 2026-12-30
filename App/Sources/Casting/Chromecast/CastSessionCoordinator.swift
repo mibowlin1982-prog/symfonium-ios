@@ -1,0 +1,371 @@
+import AudioEngine
+import Core
+import Foundation
+import GoogleCast
+import Indexer
+import MediaPlayer
+import Observation
+import UIKit
+
+/// Lightweight representation of a discovered Google Cast receiver for SwiftUI pickers.
+public struct CastDeviceSummary: Sendable, Identifiable, Equatable {
+    public let id: String
+    public let friendlyName: String
+    public let modelName: String?
+
+    public init(id: String, friendlyName: String, modelName: String? = nil) {
+        self.id = id
+        self.friendlyName = friendlyName
+        self.modelName = modelName
+    }
+}
+
+/// Coordinates Google Cast SDK initialization, device discovery, session lifecycle,
+/// `CastLocalStreamProxy` start/stop, `AudioPlayerEngine` handoff, and `MPNowPlayingInfoCenter` sync.
+@MainActor
+@Observable
+public final class CastSessionCoordinator {
+    public static let defaultReceiverAppID = kGCKDefaultMediaReceiverApplicationID // "CC1AD845"
+
+    public private(set) var isConnected: Bool = false
+    public private(set) var isConnecting: Bool = false
+    public private(set) var connectedDeviceName: String?
+    public private(set) var discoveredDevices: [CastDeviceSummary] = []
+    public private(set) var playerState: GCKMediaPlayerState = .unknown
+    public private(set) var currentStreamPosition: TimeInterval = 0
+    public private(set) var currentDuration: TimeInterval = 0
+    public private(set) var deviceVolume: Float = 1.0
+    public private(set) var isProxyRunning: Bool = false
+    public private(set) var lastError: String?
+
+    public let proxy: CastLocalStreamProxy
+    private weak var audioEngine: AudioPlayerEngine?
+    private let artworkCache: ArtworkCache?
+    private let delegateBridge = CastSDKDelegateBridge()
+
+    private var positionSyncTask: Task<Void, Never>?
+    private var isObservingSessionManager = false
+    private weak var observedRemoteMediaClient: GCKRemoteMediaClient?
+
+    /// Configures `GCKCastContext` once at app launch with `kGCKDefaultMediaReceiverApplicationID` (`CC1AD845`).
+    public static func configureCastContext() {
+        guard !GCKCastContext.isSharedInstanceInitialized() else { return }
+        let criteria = GCKDiscoveryCriteria(applicationID: defaultReceiverAppID)
+        let options = GCKCastOptions(discoveryCriteria: criteria)
+        options.physicalVolumeButtonsWillControlDeviceVolume = true
+        GCKCastContext.setSharedInstanceWith(options)
+    }
+
+    public init(
+        proxy: CastLocalStreamProxy,
+        audioEngine: AudioPlayerEngine? = nil,
+        artworkCache: ArtworkCache? = nil
+    ) {
+        self.proxy = proxy
+        self.audioEngine = audioEngine
+        self.artworkCache = artworkCache
+        self.delegateBridge.owner = self
+
+        Self.configureCastContext()
+        attachSessionObservers()
+    }
+
+    public func attachAudioEngine(_ engine: AudioPlayerEngine) {
+        self.audioEngine = engine
+    }
+
+    // MARK: - Discovery & Connection
+
+    /// Explicitly starts Cast device discovery (required since Cast SDK 4.5+ for custom pickers).
+    public func startDiscovery() {
+        Self.configureCastContext()
+        let discovery = GCKCastContext.sharedInstance().discoveryManager
+        discovery.passiveScan = false
+        discovery.startDiscovery()
+        refreshDiscoveredDevices()
+    }
+
+    public func stopDiscovery() {
+        guard GCKCastContext.isSharedInstanceInitialized() else { return }
+        GCKCastContext.sharedInstance().discoveryManager.stopDiscovery()
+    }
+
+    public func selectDevice(_ deviceSummary: CastDeviceSummary) {
+        Self.configureCastContext()
+        let context = GCKCastContext.sharedInstance()
+        let discovery = context.discoveryManager
+        for index in 0..<discovery.deviceCount {
+            let device = discovery.device(at: index)
+            if device.deviceID == deviceSummary.id {
+                isConnecting = true
+                lastError = nil
+                context.sessionManager.startSession(with: device)
+                return
+            }
+        }
+    }
+
+    public func disconnect(stopCasting: Bool = true) {
+        guard GCKCastContext.isSharedInstanceInitialized() else { return }
+        GCKCastContext.sharedInstance().sessionManager.endSessionAndStopCasting(stopCasting)
+    }
+
+    // MARK: - Cast Playback Controls
+
+    public func play() {
+        observedRemoteMediaClient?.play()
+    }
+
+    public func pause() {
+        observedRemoteMediaClient?.pause()
+    }
+
+    public func togglePlayPause() {
+        if playerState == .playing || playerState == .buffering {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    public func seek(to position: TimeInterval) {
+        let options = GCKMediaSeekOptions()
+        options.interval = max(0, position)
+        options.resumeState = .play
+        observedRemoteMediaClient?.seek(with: options)
+        currentStreamPosition = max(0, position)
+        syncNowPlayingInfo()
+    }
+
+    public func skipToNext() {
+        observedRemoteMediaClient?.queueNextItem()
+    }
+
+    public func skipToPrevious() {
+        observedRemoteMediaClient?.queuePreviousItem()
+    }
+
+    public func setVolume(_ volume: Float) {
+        let clamped = min(1.0, max(0.0, volume))
+        deviceVolume = clamped
+        GCKCastContext.sharedInstance().sessionManager.currentCastSession?.setDeviceVolume(clamped)
+    }
+
+    /// Loads the current `AudioPlayerEngine` queue onto the active Cast session.
+    public func syncCurrentQueueToCast() async {
+        guard let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession,
+              let remoteClient = session.remoteMediaClient,
+              let audioEngine else {
+            return
+        }
+
+        let startPosition = audioEngine.elapsedTime
+        let (items, startIndex) = await CastQueueSync.buildQueueItems(
+            from: audioEngine.queue,
+            proxy: proxy,
+            startPosition: startPosition
+        )
+
+        guard !items.isEmpty else { return }
+
+        let options = GCKMediaQueueLoadOptions()
+        options.startIndex = startIndex
+        options.playPosition = max(0, startPosition)
+        options.repeatMode = CastQueueSync.castRepeatMode(
+            repeatMode: audioEngine.queue.repeatMode,
+            isShuffled: audioEngine.queue.isShuffled
+        )
+
+        remoteClient.queueLoad(items, with: options)
+    }
+
+    // MARK: - SDK Observer Wiring
+
+    private func attachSessionObservers() {
+        guard !isObservingSessionManager else { return }
+        let context = GCKCastContext.sharedInstance()
+        context.sessionManager.add(delegateBridge)
+        context.discoveryManager.add(delegateBridge)
+        isObservingSessionManager = true
+        refreshDiscoveredDevices()
+    }
+
+    fileprivate func refreshDiscoveredDevices() {
+        guard GCKCastContext.isSharedInstanceInitialized() else { return }
+        let discovery = GCKCastContext.sharedInstance().discoveryManager
+        var list: [CastDeviceSummary] = []
+        for index in 0..<discovery.deviceCount {
+            let device = discovery.device(at: index)
+            list.append(
+                CastDeviceSummary(
+                    id: device.deviceID,
+                    friendlyName: device.friendlyName ?? "Chromecast",
+                    modelName: device.modelName
+                )
+            )
+        }
+        discoveredDevices = list
+    }
+
+    fileprivate func handleSessionStarted(_ session: GCKCastSession) {
+        isConnecting = false
+        isConnected = true
+        lastError = nil
+        connectedDeviceName = session.device.friendlyName
+        deviceVolume = session.currentDeviceVolume
+
+        attachRemoteMediaClientObserver(session.remoteMediaClient)
+        audioEngine?.handleCastDidConnect()
+
+        Task {
+            do {
+                _ = try await proxy.start()
+                isProxyRunning = true
+                await syncCurrentQueueToCast()
+                startPositionSyncTimer()
+                syncNowPlayingInfo()
+            } catch {
+                isProxyRunning = false
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    fileprivate func handleSessionEnded(error: Error?) {
+        let resumePosition = currentStreamPosition > 0 ? currentStreamPosition : nil
+
+        positionSyncTask?.cancel()
+        positionSyncTask = nil
+        observedRemoteMediaClient?.remove(delegateBridge)
+        observedRemoteMediaClient = nil
+
+        isConnecting = false
+        isConnected = false
+        isProxyRunning = false
+        connectedDeviceName = nil
+        playerState = .idle
+        if let error {
+            lastError = error.localizedDescription
+        }
+
+        Task {
+            await proxy.stop()
+            await audioEngine?.handleCastDidDisconnect(resumeAt: resumePosition)
+        }
+    }
+
+    fileprivate func handleDeviceVolumeUpdated(_ volume: Float) {
+        deviceVolume = volume
+    }
+
+    fileprivate func handleMediaStatusUpdated(_ mediaStatus: GCKMediaStatus?) {
+        guard let mediaStatus else { return }
+        playerState = mediaStatus.playerState
+        currentStreamPosition = mediaStatus.streamPosition
+        if let duration = mediaStatus.mediaInformation?.streamDuration, duration > 0 {
+            currentDuration = duration
+        }
+        syncNowPlayingInfo()
+    }
+
+    private func attachRemoteMediaClientObserver(_ client: GCKRemoteMediaClient?) {
+        if observedRemoteMediaClient === client { return }
+        observedRemoteMediaClient?.remove(delegateBridge)
+        observedRemoteMediaClient = client
+        client?.add(delegateBridge)
+    }
+
+    private func startPositionSyncTimer() {
+        positionSyncTask?.cancel()
+        positionSyncTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.isConnected, let client = self.observedRemoteMediaClient else {
+                    return
+                }
+                self.currentStreamPosition = client.approximateStreamPosition()
+                self.syncNowPlayingInfo()
+            }
+        }
+    }
+
+    private func syncNowPlayingInfo() {
+        guard isConnected, let audioEngine else { return }
+        let track = audioEngine.currentTrack ?? audioEngine.queue.currentTrack
+        let rate: Double = (playerState == .playing || playerState == .buffering) ? 1.0 : 0.0
+        let duration = currentDuration > 0 ? currentDuration : (track?.duration ?? 0)
+
+        Task {
+            var artworkImage: UIImage?
+            if let track, let artworkCache {
+                let hash = track.artworkHash
+                    ?? ArtworkCache.albumHash(
+                        albumTitle: track.albumTitle,
+                        albumArtist: track.albumArtistName ?? track.artistName
+                    )
+                if let url = await artworkCache.cachedArtworkURL(albumHash: hash, size: .nowPlaying1000)
+                    ?? await artworkCache.cachedArtworkURL(albumHash: hash, size: .grid300),
+                   let data = try? Data(contentsOf: url) {
+                    artworkImage = UIImage(data: data)
+                }
+            }
+            audioEngine.nowPlayingBridge.updateNowPlaying(
+                track: track,
+                elapsedTime: currentStreamPosition,
+                duration: duration,
+                playbackRate: rate,
+                artworkImage: artworkImage
+            )
+        }
+    }
+}
+
+// MARK: - Weak NSObject Bridge (Prevents Retain Cycles)
+
+private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, GCKRemoteMediaClientListener, GCKDiscoveryManagerListener {
+    weak var owner: CastSessionCoordinator?
+
+    func didUpdateDeviceList() {
+        Task { @MainActor [weak self] in
+            self?.owner?.refreshDiscoveredDevices()
+        }
+    }
+
+    func sessionManager(_ sessionManager: GCKSessionManager, didStart session: GCKSession) {
+        guard let castSession = session as? GCKCastSession else { return }
+        Task { @MainActor [weak self] in
+            self?.owner?.handleSessionStarted(castSession)
+        }
+    }
+
+    func sessionManager(_ sessionManager: GCKSessionManager, didResumeSession session: GCKSession) {
+        guard let castSession = session as? GCKCastSession else { return }
+        Task { @MainActor [weak self] in
+            self?.owner?.handleSessionStarted(castSession)
+        }
+    }
+
+    func sessionManager(_ sessionManager: GCKSessionManager, didEnd session: GCKSession, withError error: Error?) {
+        Task { @MainActor [weak self] in
+            self?.owner?.handleSessionEnded(error: error)
+        }
+    }
+
+    func sessionManager(_ sessionManager: GCKSessionManager, didFailToStart session: GCKSession, withError error: Error) {
+        Task { @MainActor [weak self] in
+            self?.owner?.handleSessionEnded(error: error)
+        }
+    }
+
+    func sessionManager(_ sessionManager: GCKSessionManager, didUpdate device: GCKDevice, volume: Float) {
+        Task { @MainActor [weak self] in
+            self?.owner?.handleDeviceVolumeUpdated(volume)
+        }
+    }
+
+    func remoteMediaClient(_ client: GCKRemoteMediaClient, didUpdate mediaStatus: GCKMediaStatus?) {
+        Task { @MainActor [weak self] in
+            self?.owner?.handleMediaStatusUpdated(mediaStatus)
+        }
+    }
+}
