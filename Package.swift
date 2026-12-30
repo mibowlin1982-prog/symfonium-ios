@@ -11,7 +11,7 @@ let package = Package(
         .library(name: "RemoteProviders", targets: ["RemoteProviders"]),
         .library(name: "AudioEngine", targets: ["AudioEngine"]),
         .library(name: "Casting", targets: ["Casting"]),
-        .library(name: "CarPlay", targets: ["CarPlay"]),
+        .library(name: "SymfoniumCarPlay", targets: ["SymfoniumCarPlay"]),
         .library(name: "Indexer", targets: ["Indexer"]),
         .library(name: "Features", targets: ["Features"])
     ],
@@ -58,7 +58,7 @@ let package = Package(
             path: "App/Sources/Casting"
         ),
         .target(
-            name: "CarPlay",
+            name: "SymfoniumCarPlay",
             dependencies: [
                 "Core",
                 "AudioEngine",

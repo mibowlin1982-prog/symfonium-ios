@@ -37,7 +37,7 @@ targets:
       - package: SymfoniumPlayer
         product: Casting
       - package: SymfoniumPlayer
-        product: CarPlay
+        product: SymfoniumCarPlay
       - package: SymfoniumPlayer
         product: Indexer
       - package: SymfoniumPlayer
