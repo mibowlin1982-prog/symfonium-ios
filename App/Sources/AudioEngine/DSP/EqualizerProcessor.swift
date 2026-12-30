@@ -40,12 +40,12 @@ public struct EqualizerPreset: Sendable, Codable, Identifiable, Equatable {
 @Observable
 public final class EqualizerProcessor {
     /// Standard 10-band ISO center frequencies in Hz.
-    public static let bandFrequencies: [Float] = [
+    nonisolated public static let bandFrequencies: [Float] = [
         31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000
     ]
 
-    public static let minGainDB: Float = -24.0
-    public static let maxGainDB: Float = 24.0
+    nonisolated public static let minGainDB: Float = -24.0
+    nonisolated public static let maxGainDB: Float = 24.0
 
     public let audioUnit: AVAudioUnitEQ
 
@@ -136,11 +136,11 @@ public final class EqualizerProcessor {
 
     // MARK: - Helpers
 
-    public static func clampGain(_ gainDB: Float) -> Float {
+    nonisolated public static func clampGain(_ gainDB: Float) -> Float {
         min(max(gainDB, minGainDB), maxGainDB)
     }
 
-    public static func normalizeBandGains(_ gains: [Float]) -> [Float] {
+    nonisolated public static func normalizeBandGains(_ gains: [Float]) -> [Float] {
         var result = Array(repeating: Float(0.0), count: bandFrequencies.count)
         for index in 0..<min(gains.count, result.count) {
             result[index] = clampGain(gains[index])

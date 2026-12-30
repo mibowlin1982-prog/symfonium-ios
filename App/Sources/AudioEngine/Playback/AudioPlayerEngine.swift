@@ -1,7 +1,9 @@
+@preconcurrency import AudioToolbox
 @preconcurrency import AVFoundation
 import Core
 import Foundation
 import Observation
+import os
 import RemoteProviders
 @preconcurrency import SFBAudioEngine
 import UIKit
@@ -17,118 +19,163 @@ public enum PlaybackState: Sendable, Equatable {
     case error(String)
 }
 
-/// Bridges `BufferedRemoteInputSource` into `SFBAudioEngine.InputSource` for lossless decoding
-/// of FLAC, ALAC, WAV, AIFF, MP3, AAC, Opus, and Ogg Vorbis streams.
-/// Note: Methods are invoked on a background decode thread, never on the Core Audio render thread.
-final class SFBRemoteInputSource: InputSource, @unchecked Sendable {
+/// Unified PCM decoder abstraction supporting both local `SFBAudioEngine.AudioDecoder`
+/// and remote `BufferedRemoteInputSource` via `AudioToolbox` callbacks.
+protocol PCMTrackDecoder: AnyObject, Sendable {
+    var processingFormat: AVAudioFormat { get }
+    var frameLength: AVAudioFramePosition { get }
+    var supportsSeeking: Bool { get }
+    func seek(toFrame frame: AVAudioFramePosition) throws
+    func decode(into buffer: AVAudioPCMBuffer) throws
+}
+
+final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
+    private let decoder: AudioDecoder
+
+    init(url: URL) throws {
+        self.decoder = try AudioDecoder(url: url)
+    }
+
+    var processingFormat: AVAudioFormat { decoder.processingFormat }
+    var frameLength: AVAudioFramePosition { decoder.length }
+    var supportsSeeking: Bool { decoder.supportsSeeking }
+
+    func seek(toFrame frame: AVAudioFramePosition) throws {
+        try decoder.seek(to: frame)
+    }
+
+    func decode(into buffer: AVAudioPCMBuffer) throws {
+        try decoder.decode(into: buffer)
+    }
+}
+
+final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
     private let remoteSource: BufferedRemoteInputSource
-    private var opened = false
+    private var audioFileID: AudioFileID?
+    private var extAudioFile: ExtAudioFileRef?
+    private let clientBox: UnsafeMutableRawPointer
+    public let processingFormat: AVAudioFormat
+    public let frameLength: AVAudioFramePosition
+    public let supportsSeeking: Bool = true
 
-    init(remoteSource: BufferedRemoteInputSource) {
+    init(remoteSource: BufferedRemoteInputSource) throws {
         self.remoteSource = remoteSource
-        super.init()
+        self.clientBox = Unmanaged.passRetained(remoteSource).toOpaque()
+
+        var afID: AudioFileID?
+        let openStatus = AudioFileOpenWithCallbacks(
+            clientBox,
+            { clientData, position, requestCount, buffer, actualCount in
+                let source = Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientData).takeUnretainedValue()
+                if position != source.currentOffset {
+                    let semaphore = DispatchSemaphore(value: 0)
+                    Task.detached(priority: .userInitiated) {
+                        try? await source.seek(toOffset: position)
+                        semaphore.signal()
+                    }
+                    semaphore.wait()
+                }
+                let immediate = source.read(into: buffer, count: Int(requestCount))
+                if immediate > 0 {
+                    actualCount.pointee = UInt32(immediate)
+                    return noErr
+                }
+                if source.isAtEOF {
+                    actualCount.pointee = 0
+                    return kAudioFileEndOfFileError
+                }
+                let semaphore = DispatchSemaphore(value: 0)
+                var data = Data()
+                Task.detached(priority: .userInitiated) {
+                    data = (try? await source.readAsync(count: Int(requestCount))) ?? Data()
+                    semaphore.signal()
+                }
+                semaphore.wait()
+                if !data.isEmpty {
+                    data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: data.count)
+                    actualCount.pointee = UInt32(data.count)
+                    return noErr
+                }
+                actualCount.pointee = 0
+                return source.isAtEOF ? kAudioFileEndOfFileError : kAudioFileUnspecifiedError
+            },
+            nil,
+            { clientData in
+                let source = Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientData).takeUnretainedValue()
+                return source.totalLength
+            },
+            nil,
+            0,
+            &afID
+        )
+
+        guard openStatus == noErr, let afID else {
+            Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(openStatus))
+        }
+        self.audioFileID = afID
+
+        var extRef: ExtAudioFileRef?
+        let wrapStatus = ExtAudioFileWrapAudioFileID(afID, false, &extRef)
+        guard wrapStatus == noErr, let extRef else {
+            AudioFileClose(afID)
+            Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(wrapStatus))
+        }
+        self.extAudioFile = extRef
+
+        var fileFormat = AudioStreamBasicDescription()
+        var propSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileDataFormat, &propSize, &fileFormat)
+
+        let sampleRate = fileFormat.mSampleRate > 0 ? fileFormat.mSampleRate : 44_100
+        let channels = max(1, AVAudioChannelCount(fileFormat.mChannelsPerFrame))
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels) else {
+            ExtAudioFileDispose(extRef)
+            AudioFileClose(afID)
+            Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioFormatUnsupportedDataFormatError))
+        }
+        self.processingFormat = format
+
+        var asbd = format.streamDescription.pointee
+        ExtAudioFileSetProperty(extRef, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &asbd)
+
+        var totalFrames: Int64 = 0
+        var frameSize = UInt32(MemoryLayout<Int64>.size)
+        ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileLengthFrames, &frameSize, &totalFrames)
+        self.frameLength = totalFrames
     }
 
-    override var isOpen: Bool {
-        opened
+    deinit {
+        if let extAudioFile { ExtAudioFileDispose(extAudioFile) }
+        if let audioFileID { AudioFileClose(audioFileID) }
+        Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
     }
 
-    override var supportsSeeking: Bool {
-        true
-    }
-
-    override func open() throws {
-        if opened { return }
-        let semaphore = DispatchSemaphore(value: 0)
-        var openError: Error?
-        Task.detached(priority: .userInitiated) { [remoteSource] in
-            do {
-                try await remoteSource.open()
-            } catch {
-                openError = error
-            }
-            semaphore.signal()
-        }
-        semaphore.wait()
-        if let openError {
-            throw openError
-        }
-        opened = true
-    }
-
-    override func close() throws {
-        remoteSource.close()
-        opened = false
-    }
-
-    override func __readBytes(_ buffer: UnsafeMutableRawPointer, length: Int, bytesRead: UnsafeMutablePointer<Int>) throws {
-        guard length > 0 else {
-            bytesRead.pointee = 0
-            return
-        }
-
-        let immediate = remoteSource.read(into: buffer, count: length)
-        if immediate > 0 {
-            bytesRead.pointee = immediate
-            return
-        }
-
-        if remoteSource.isAtEOF {
-            bytesRead.pointee = 0
-            return
-        }
-
-        let semaphore = DispatchSemaphore(value: 0)
-        var asyncData = Data()
-        var readError: Error?
-        Task.detached(priority: .userInitiated) { [remoteSource] in
-            do {
-                asyncData = try await remoteSource.readAsync(count: length)
-            } catch {
-                readError = error
-            }
-            semaphore.signal()
-        }
-        semaphore.wait()
-
-        if let readError {
-            throw readError
-        }
-        if !asyncData.isEmpty {
-            asyncData.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: asyncData.count)
-        }
-        bytesRead.pointee = asyncData.count
-    }
-
-    override var atEOF: Bool {
-        remoteSource.isAtEOF
-    }
-
-    override func seek(toOffset offset: Int) throws {
-        let semaphore = DispatchSemaphore(value: 0)
-        var seekError: Error?
-        let targetOffset = Int64(offset)
-        Task.detached(priority: .userInitiated) { [remoteSource] in
-            do {
-                try await remoteSource.seek(toOffset: targetOffset)
-            } catch {
-                seekError = error
-            }
-            semaphore.signal()
-        }
-        semaphore.wait()
-        if let seekError {
-            throw seekError
+    func seek(toFrame frame: AVAudioFramePosition) throws {
+        guard let extAudioFile else { return }
+        let status = ExtAudioFileSeek(extAudioFile, frame)
+        if status != noErr {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
     }
 
-    override func __getOffset(_ offset: UnsafeMutablePointer<Int>) throws {
-        offset.pointee = Int(remoteSource.currentOffset)
+    func decode(into buffer: AVAudioPCMBuffer) throws {
+        guard let extAudioFile else { return }
+        var framesToRead = buffer.frameCapacity
+        let status = ExtAudioFileRead(extAudioFile, &framesToRead, buffer.mutableAudioBufferList)
+        if status != noErr {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        buffer.frameLength = framesToRead
     }
+}
 
-    override func __getLength(_ length: UnsafeMutablePointer<Int>) throws {
-        length.pointee = Int(remoteSource.totalLength)
-    }
+final class DecodeCancelToken: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: false)
+    var isCancelled: Bool { lock.withLock { $0 } }
+    func cancel() { lock.withLock { $0 = true } }
 }
 
 /// Primary lossless audio playback engine using `AVAudioEngine` + `SFBAudioEngine`,
@@ -268,8 +315,7 @@ public final class AudioPlayerEngine {
         playerNode.stop()
 
         do {
-            let sfbSource = SFBRemoteInputSource(remoteSource: inputSource)
-            let decoder = try AudioDecoder(inputSource: sfbSource)
+            let decoder = try await makeDecoder(for: item.track, inputSource: inputSource)
             let targetFrame = AVAudioFramePosition(clampedTime * decoder.processingFormat.sampleRate)
             if decoder.supportsSeeking {
                 try decoder.seek(toFrame: targetFrame)
@@ -402,8 +448,7 @@ public final class AudioPlayerEngine {
 
             activeInputSource = inputSource
 
-            let sfbSource = SFBRemoteInputSource(remoteSource: inputSource)
-            let decoder = try AudioDecoder(inputSource: sfbSource)
+            let decoder = try await makeDecoder(for: item.track, inputSource: inputSource)
             currentSampleRate = decoder.processingFormat.sampleRate
             if decoder.frameLength > 0 && currentSampleRate > 0 {
                 duration = Double(decoder.frameLength) / currentSampleRate
@@ -427,19 +472,33 @@ public final class AudioPlayerEngine {
         }
     }
 
-    private func startDecodeLoop(decoder: AudioDecoder, startFrameTime: TimeInterval, itemID: UUID) {
+    private var decodeCancelToken: DecodeCancelToken?
+    private let decodeQueue = DispatchQueue(label: "com.symfonium.audio.decode", qos: .userInitiated)
+
+    private func makeDecoder(for track: Track, inputSource: BufferedRemoteInputSource) async throws -> any PCMTrackDecoder {
+        if let localURL = await offlineCacheManager?.cachedFileURL(for: track) {
+            return try SFBLocalTrackDecoder(url: localURL)
+        }
+        return try RemoteStreamTrackDecoder(remoteSource: inputSource)
+    }
+
+    private func startDecodeLoop(decoder: any PCMTrackDecoder, startFrameTime: TimeInterval, itemID: UUID) {
+        decodeCancelToken?.cancel()
         decodeTask?.cancel()
+        let token = DecodeCancelToken()
+        decodeCancelToken = token
+
         let format = decoder.processingFormat
         let frameCapacity: AVAudioFrameCount = 8192
         let playerNode = self.playerNode
 
-        decodeTask = Task.detached(priority: .userInitiated) { [weak self] in
+        decodeQueue.async { [weak self] in
             let maxInFlight = 4
             let inFlightSemaphore = DispatchSemaphore(value: maxInFlight)
 
-            while !Task.isCancelled {
+            while !token.isCancelled {
                 inFlightSemaphore.wait()
-                if Task.isCancelled {
+                if token.isCancelled {
                     inFlightSemaphore.signal()
                     break
                 }
@@ -464,12 +523,13 @@ public final class AudioPlayerEngine {
                 }
             }
 
-            // Wait for already-scheduled buffers of this track to finish before advancing.
-            if !Task.isCancelled {
+            if !token.isCancelled {
                 for _ in 0..<maxInFlight {
                     inFlightSemaphore.wait()
                 }
-                await self?.handleTrackDecodeCompleted(for: itemID)
+                Task { @MainActor [weak self] in
+                    await self?.handleTrackDecodeCompleted(for: itemID)
+                }
             }
         }
     }
