@@ -85,12 +85,14 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                     return kAudioFileEndOfFileError
                 }
                 let semaphore = DispatchSemaphore(value: 0)
-                var data = Data()
+                let dataBox = OSAllocatedUnfairLock(initialState: Data())
                 Task.detached(priority: .userInitiated) {
-                    data = (try? await source.readAsync(count: Int(requestCount))) ?? Data()
+                    let fetched = (try? await source.readAsync(count: Int(requestCount))) ?? Data()
+                    dataBox.withLock { $0 = fetched }
                     semaphore.signal()
                 }
                 semaphore.wait()
+                let data = dataBox.withLock { $0 }
                 if !data.isEmpty {
                     data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: data.count)
                     actualCount.pointee = UInt32(data.count)
