@@ -31,18 +31,22 @@ public typealias SMBClientSessionFactory = @Sendable (
 // MARK: - Live AMSMB2 Adapter
 
 private final class AMSMB2FileHandleAdapter: SMBFileHandleProtocol, @unchecked Sendable {
-    private let handle: SMB2FileHandle
+    private let manager: SMB2Manager
+    private let path: String
 
-    init(handle: SMB2FileHandle) {
-        self.handle = handle
+    init(manager: SMB2Manager, path: String) {
+        self.manager = manager
+        self.path = path
     }
 
     func pread(offset: UInt64, length: Int) async throws -> Data {
-        try await handle.pread(offset: offset, length: length)
+        guard length > 0 else { return Data() }
+        let end = offset + UInt64(length)
+        return try await manager.contents(atPath: path, range: offset..<end)
     }
 
     func close() async {
-        // SMB2FileHandle closes on deinit in AMSMB2.
+        // Range-based reads on SMB2Manager manage file handles per request.
     }
 }
 
@@ -113,8 +117,7 @@ private final class AMSMB2ClientSessionAdapter: SMBClientSession, @unchecked Sen
     }
 
     func openFileForReading(atPath path: String) async throws -> any SMBFileHandleProtocol {
-        let handle = try await manager.fileHandleForReading(atPath: path)
-        return AMSMB2FileHandleAdapter(handle: handle)
+        AMSMB2FileHandleAdapter(manager: manager, path: path)
     }
 
     private static func makeEntry(from attrs: [URLResourceKey: Any], fallbackParentPath: String) -> RemoteFileEntry? {
