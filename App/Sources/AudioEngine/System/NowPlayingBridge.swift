@@ -16,7 +16,7 @@ public final class NowPlayingBridge {
     public var onPreviousTrack: (@MainActor () -> Void)?
     public var onSeek: (@MainActor (TimeInterval) -> Void)?
 
-    private var commandTokens: [(MPRemoteCommand, Any)] = []
+    nonisolated(unsafe) private var commandTokens: [(MPRemoteCommand, Any)] = []
     private var isRegistered = false
 
     public init() {}
