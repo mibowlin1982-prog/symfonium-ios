@@ -61,7 +61,7 @@ final class SFBRemoteInputSource: InputSource, @unchecked Sendable {
         opened = false
     }
 
-    override func readBytes(_ buffer: UnsafeMutableRawPointer, length: Int, bytesRead: UnsafeMutablePointer<Int>) throws {
+    override func __readBytes(_ buffer: UnsafeMutableRawPointer, length: Int, bytesRead: UnsafeMutablePointer<Int>) throws {
         guard length > 0 else {
             bytesRead.pointee = 0
             return
@@ -100,16 +100,17 @@ final class SFBRemoteInputSource: InputSource, @unchecked Sendable {
         bytesRead.pointee = asyncData.count
     }
 
-    override func atEOF() -> Bool {
+    override var atEOF: Bool {
         remoteSource.isAtEOF
     }
 
-    override func seekToOffset(_ offset: Int64) throws {
+    override func seek(toOffset offset: Int) throws {
         let semaphore = DispatchSemaphore(value: 0)
         var seekError: Error?
+        let targetOffset = Int64(offset)
         Task.detached(priority: .userInitiated) { [remoteSource] in
             do {
-                try await remoteSource.seek(toOffset: offset)
+                try await remoteSource.seek(toOffset: targetOffset)
             } catch {
                 seekError = error
             }
@@ -121,12 +122,12 @@ final class SFBRemoteInputSource: InputSource, @unchecked Sendable {
         }
     }
 
-    override func getOffset(_ offset: UnsafeMutablePointer<Int64>) throws {
-        offset.pointee = remoteSource.currentOffset
+    override func __getOffset(_ offset: UnsafeMutablePointer<Int>) throws {
+        offset.pointee = Int(remoteSource.currentOffset)
     }
 
-    override func getLength(_ length: UnsafeMutablePointer<Int64>) throws {
-        length.pointee = remoteSource.totalLength
+    override func __getLength(_ length: UnsafeMutablePointer<Int>) throws {
+        length.pointee = Int(remoteSource.totalLength)
     }
 }
 
