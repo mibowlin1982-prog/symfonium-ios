@@ -303,8 +303,11 @@ public final class CastSessionCoordinator {
                         albumTitle: track.albumTitle,
                         albumArtist: track.albumArtistName ?? track.artistName
                     )
-                if let url = await artworkCache.cachedArtworkURL(albumHash: hash, size: .nowPlaying1000)
-                    ?? await artworkCache.cachedArtworkURL(albumHash: hash, size: .grid300),
+                var cachedURL = await artworkCache.cachedArtworkURL(albumHash: hash, size: .nowPlaying1000)
+                if cachedURL == nil {
+                    cachedURL = await artworkCache.cachedArtworkURL(albumHash: hash, size: .grid300)
+                }
+                if let url = cachedURL,
                    let data = try? Data(contentsOf: url) {
                     artworkImage = UIImage(data: data)
                 }
