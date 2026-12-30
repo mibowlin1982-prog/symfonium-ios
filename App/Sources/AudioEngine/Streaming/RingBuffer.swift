@@ -73,6 +73,14 @@ public final class RingBuffer: @unchecked Sendable {
         }
     }
 
+    private struct SendableRawPointer: @unchecked Sendable {
+        let value: UnsafeRawPointer
+    }
+
+    private struct SendableMutableRawPointer: @unchecked Sendable {
+        let value: UnsafeMutableRawPointer
+    }
+
     /// Writes up to `source.count` bytes into the ring buffer without allocating.
     /// - Returns: The number of bytes actually written (`<= freeSpace`).
     @discardableResult
@@ -80,19 +88,21 @@ public final class RingBuffer: @unchecked Sendable {
         guard let srcBase = source.baseAddress, !source.isEmpty else {
             return 0
         }
+        let sourceCount = source.count
+        let wrappedSrc = SendableRawPointer(value: srcBase)
 
         return state.withLock { state in
-            let writable = min(source.count, capacity - state.count)
+            let writable = min(sourceCount, capacity - state.count)
             guard writable > 0, let dstBase = storage.baseAddress else {
                 return 0
             }
 
             let firstChunk = min(writable, capacity - state.tail)
-            dstBase.advanced(by: state.tail).copyMemory(from: srcBase, byteCount: firstChunk)
+            dstBase.advanced(by: state.tail).copyMemory(from: wrappedSrc.value, byteCount: firstChunk)
 
             let secondChunk = writable - firstChunk
             if secondChunk > 0 {
-                dstBase.copyMemory(from: srcBase.advanced(by: firstChunk), byteCount: secondChunk)
+                dstBase.copyMemory(from: wrappedSrc.value.advanced(by: firstChunk), byteCount: secondChunk)
             }
 
             state.tail = (state.tail + writable) % capacity
@@ -113,6 +123,7 @@ public final class RingBuffer: @unchecked Sendable {
     @discardableResult
     public func read(into destination: UnsafeMutableRawPointer, count requestedCount: Int) -> Int {
         guard requestedCount > 0 else { return 0 }
+        let wrappedDst = SendableMutableRawPointer(value: destination)
 
         return state.withLock { state in
             let readable = min(requestedCount, state.count)
@@ -121,11 +132,11 @@ public final class RingBuffer: @unchecked Sendable {
             }
 
             let firstChunk = min(readable, capacity - state.head)
-            destination.copyMemory(from: srcBase.advanced(by: state.head), byteCount: firstChunk)
+            wrappedDst.value.copyMemory(from: srcBase.advanced(by: state.head), byteCount: firstChunk)
 
             let secondChunk = readable - firstChunk
             if secondChunk > 0 {
-                destination.advanced(by: firstChunk).copyMemory(from: srcBase, byteCount: secondChunk)
+                wrappedDst.value.advanced(by: firstChunk).copyMemory(from: srcBase, byteCount: secondChunk)
             }
 
             state.head = (state.head + readable) % capacity
@@ -147,6 +158,7 @@ public final class RingBuffer: @unchecked Sendable {
     @discardableResult
     public func peek(into destination: UnsafeMutableRawPointer, count requestedCount: Int) -> Int {
         guard requestedCount > 0 else { return 0 }
+        let wrappedDst = SendableMutableRawPointer(value: destination)
 
         return state.withLock { state in
             let readable = min(requestedCount, state.count)
@@ -155,11 +167,11 @@ public final class RingBuffer: @unchecked Sendable {
             }
 
             let firstChunk = min(readable, capacity - state.head)
-            destination.copyMemory(from: srcBase.advanced(by: state.head), byteCount: firstChunk)
+            wrappedDst.value.copyMemory(from: srcBase.advanced(by: state.head), byteCount: firstChunk)
 
             let secondChunk = readable - firstChunk
             if secondChunk > 0 {
-                destination.advanced(by: firstChunk).copyMemory(from: srcBase, byteCount: secondChunk)
+                wrappedDst.value.advanced(by: firstChunk).copyMemory(from: srcBase, byteCount: secondChunk)
             }
             return readable
         }

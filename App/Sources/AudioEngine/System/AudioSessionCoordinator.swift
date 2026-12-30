@@ -14,8 +14,8 @@ public final class AudioSessionCoordinator {
     public var onInterruptionBegan: (@MainActor () -> Void)?
     public var onInterruptionEnded: (@MainActor (_ shouldResume: Bool) -> Void)?
 
-    private var routeChangeObserver: NSObjectProtocol?
-    private var interruptionObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var routeChangeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
 
     public init() {
         registerObservers()
