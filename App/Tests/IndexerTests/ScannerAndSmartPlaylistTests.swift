@@ -158,7 +158,7 @@ final class ScannerAndSmartPlaylistTests: XCTestCase {
         XCTAssertEqual(storedTracks.first?.remoteETag, "etag-1-v2")
     }
 
-    func testScannerRespectsProtocolConcurrencyCaps() async {
+    func testScannerRespectsProtocolConcurrencyCaps() async throws {
         let db = try AppDatabase.makeInMemory()
         let webdav = ServerProfile(
             name: "WebDAV",
