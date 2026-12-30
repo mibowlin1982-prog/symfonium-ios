@@ -763,8 +763,10 @@ public actor CastLocalStreamProxy {
             return
         }
 
-        let url = await artworkCache.cachedArtworkURL(albumHash: albumHash, size: .nowPlaying1000)
-            ?? await artworkCache.cachedArtworkURL(albumHash: albumHash, size: .grid300)
+        var url = await artworkCache.cachedArtworkURL(albumHash: albumHash, size: .nowPlaying1000)
+        if url == nil {
+            url = await artworkCache.cachedArtworkURL(albumHash: albumHash, size: .grid300)
+        }
 
         guard let artworkURL = url,
               let imageData = try? Data(contentsOf: artworkURL) else {
