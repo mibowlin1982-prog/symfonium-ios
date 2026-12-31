@@ -564,6 +564,7 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             } catch is CancellationError {
                 return
             } catch {
+                AppLogger.shared.error("Streaming", "Prefetch failed at offset=\(nextOffset) len=\(remaining) fmt=\(track.audioFormat): \(error.localizedDescription)")
                 state.withLock { state in
                     if state.generation == generation {
                         state.lastError = error

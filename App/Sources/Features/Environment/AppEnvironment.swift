@@ -51,6 +51,8 @@ public final class AppEnvironment {
 
     private let artworkDirectory: URL
     private let lastScanDatesDefaultsKey = "com.olien.player.lastScanDates.v1"
+    private let pendingScanIDsDefaultsKey = "com.olien.player.pendingScanIDs.v1"
+    private var pendingScanServerIDs: Set<UUID> = []
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
     private var artworkBackfillTask: Task<Void, Never>?
     private var inFlightArtworkHashes: Set<String> = []
@@ -100,6 +102,7 @@ public final class AppEnvironment {
         }
 
         loadLastScanDates()
+        loadPendingScanServerIDs()
 
         playerEngine.onTrackChanged = { [weak self] track in
             Task { @MainActor [weak self] in
@@ -109,6 +112,7 @@ public final class AppEnvironment {
 
         Task { [weak self] in
             await self?.reloadServers()
+            await self?.autoResumeScansIfNeeded()
         }
     }
 
@@ -123,6 +127,27 @@ public final class AppEnvironment {
             self.servers = loaded
         } catch {
             Self.logger.error("Failed to reload servers: \(error.localizedDescription, privacy: .public)")
+            AppLogger.shared.error("AppEnvironment", "Failed to reload servers: \(error.localizedDescription)")
+        }
+    }
+
+    /// Automatically resumes scans that were interrupted before finishing (e.g. crash/force-quit)
+    /// or starts the initial scan for any enabled server that has not completed a scan yet.
+    private func autoResumeScansIfNeeded() async {
+        for server in servers where server.isEnabled {
+            if scanStates[server.id]?.isScanning == true {
+                continue
+            }
+            let wasInterrupted = pendingScanServerIDs.contains(server.id)
+            let neverFinished = lastScanDates[server.id] == nil
+            if wasInterrupted || neverFinished {
+                let serverID = server.id
+                let reason = wasInterrupted ? "interrupted scan" : "no completed scan recorded"
+                AppLogger.shared.info("Scanner", "Auto-resuming scan for '\(server.name)' (\(reason))")
+                scanTasks[serverID] = Task { [weak self] in
+                    await self?.rescan(serverID: serverID)
+                }
+            }
         }
     }
 
@@ -251,11 +276,17 @@ public final class AppEnvironment {
             )
         }
         guard let profile else {
-            scanStates[serverID] = .failed("找不到媒體源設定")
+            let msg = "找不到媒體源設定"
+            AppLogger.shared.error("Scanner", "rescan failed: missing profile for \(serverID.uuidString)")
+            scanStates[serverID] = .failed(msg)
             return
         }
 
+        pendingScanServerIDs.insert(serverID)
+        savePendingScanServerIDs()
         scanStates[serverID] = .scanning(done: 0, total: nil)
+        AppLogger.shared.info("Scanner", "Starting scan for '\(profile.name)' (\(profile.protocolType.rawValue), port=\(profile.port))")
+
         let creds = try? keychainStore.loadCredentials(forServerID: profile.id)
         let provider = providerFactory(profile, creds, tlsTrustPolicy) { [weak self] state in
             Task { @MainActor [weak self] in
@@ -288,12 +319,22 @@ public final class AppEnvironment {
                 }
             )
             let result = try await scanner.scan()
+            pendingScanServerIDs.remove(serverID)
+            savePendingScanServerIDs()
             lastScanDates[serverID] = Date()
             saveLastScanDates()
             scanStates[serverID] = .finished(added: result.addedCount)
             libraryVersion &+= 1
+            AppLogger.shared.info(
+                "Scanner",
+                "Scan finished for '\(profile.name)': added=\(result.addedCount) updated=\(result.updatedCount) skipped=\(result.skippedCount) deleted=\(result.deletedCount) failed=\(result.failedPaths.count) dur=\(String(format: "%.1f", result.duration))s"
+            )
+            if !result.failedPaths.isEmpty {
+                AppLogger.shared.warning("Scanner", "Failed paths (\(result.failedPaths.count)): \(result.failedPaths.prefix(5).joined(separator: ", "))")
+            }
         } catch {
             Self.logger.error("Scan failed for \(profile.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            AppLogger.shared.error("Scanner", "Scan failed for '\(profile.name)': \(error.localizedDescription)")
             scanStates[serverID] = .failed(error.localizedDescription)
         }
     }
@@ -558,6 +599,15 @@ public final class AppEnvironment {
         if let data = try? JSONEncoder().encode(map) {
             UserDefaults.standard.set(data, forKey: lastScanDatesDefaultsKey)
         }
+    }
+
+    private func loadPendingScanServerIDs() {
+        let raw = UserDefaults.standard.stringArray(forKey: pendingScanIDsDefaultsKey) ?? []
+        pendingScanServerIDs = Set(raw.compactMap(UUID.init(uuidString:)))
+    }
+
+    private func savePendingScanServerIDs() {
+        UserDefaults.standard.set(pendingScanServerIDs.map(\.uuidString), forKey: pendingScanIDsDefaultsKey)
     }
 
     nonisolated private static func makeDefaultProvider(

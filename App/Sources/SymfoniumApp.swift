@@ -31,6 +31,11 @@ public struct SymfoniumApp: App {
     @State private var castCoordinator: CastSessionCoordinator
 
     public init() {
+        AppLogger.shared.installCrashHandlers()
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        AppLogger.shared.info("SymfoniumApp", "Olien Player launched (v\(ver) build \(build))")
+
         let database = Self.makeDatabase()
         let offlineCacheManager = OfflineCacheManager()
         let artworkCache = ArtworkCache()
@@ -106,10 +111,13 @@ public struct SymfoniumApp: App {
         do {
             return try AppDatabase.makeOnDisk(at: dbPath)
         } catch {
-            logger.error("Failed to open on-disk database at \(dbPath, privacy: .public): \(error.localizedDescription, privacy: .public). Falling back to in-memory database.")
+            let msg = "Failed to open on-disk database at \(dbPath): \(error.localizedDescription). Falling back to in-memory database."
+            logger.error("\(msg, privacy: .public)")
+            AppLogger.shared.error("Database", msg)
             do {
                 return try AppDatabase.makeInMemory()
             } catch {
+                AppLogger.shared.crash("Database", "Unable to initialize AppDatabase: \(error.localizedDescription)")
                 fatalError("Unable to initialize AppDatabase: \(error.localizedDescription)")
             }
         }
@@ -128,7 +136,11 @@ public struct SymfoniumApp: App {
                     arguments: [serverID.uuidString]
                 )
             }
-            guard let profile else { return nil }
+            guard let profile else {
+                AppLogger.shared.error("ProviderResolver", "No enabled ServerProfile found for id=\(serverID.uuidString)")
+                return nil
+            }
+            AppLogger.shared.info("ProviderResolver", "Resolved \(profile.protocolType.rawValue) provider for '\(profile.name)' (port=\(profile.port), tls=\(profile.useTLS))")
 
             switch profile.protocolType {
             case .webdav:

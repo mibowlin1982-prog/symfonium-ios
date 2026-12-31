@@ -128,7 +128,18 @@ public struct SettingsHubView: View {
                         } label: {
                             SettingsNavRowLabel(
                                 icon: "character.book.closed",
-                                title: "翻譯",
+                                title: "翻譯"
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink {
+                            DiagnosticsLogView()
+                        } label: {
+                            SettingsNavRowLabel(
+                                icon: "doc.text.magnifyingglass",
+                                title: "診斷紀錄 (.txt 匯出)",
+                                subtitle: "自動記錄播放、掃描與閃退錯誤",
                                 isLast: true
                             )
                         }

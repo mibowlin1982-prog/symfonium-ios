@@ -128,6 +128,17 @@ public struct AdvancedSettingsView: View {
                         isFirst: true
                     )
 
+                    NavigationLink {
+                        DiagnosticsLogView()
+                    } label: {
+                        SettingsNavRowLabel(
+                            icon: "doc.text.magnifyingglass",
+                            title: "檢視與匯出診斷紀錄 (.txt)",
+                            subtitle: "查看錯誤、閃退堆疊並分享文字檔"
+                        )
+                    }
+                    .buttonStyle(.plain)
+
                     Button {
                         showResetConfirm = true
                     } label: {

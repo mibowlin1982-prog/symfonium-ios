@@ -259,16 +259,23 @@ public struct MiniPlayerBar: View {
                     )
 
                     HStack(spacing: 5) {
-                        Text(TrackDisplayHelper.displayArtist(for: track))
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
-                            .lineLimit(1)
-
-                        if engine.playbackState == .loading {
-                            Text("• 喚醒 NAS…")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(warmPalette.miniPlayerAccent.swiftUIColor)
+                        if case let .error(message) = engine.playbackState {
+                            Text("播放失敗：\(message)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.red)
                                 .lineLimit(1)
+                        } else {
+                            Text(TrackDisplayHelper.displayArtist(for: track))
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
+                                .lineLimit(1)
+
+                            if engine.playbackState == .loading {
+                                Text("• 喚醒 NAS…")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(warmPalette.miniPlayerAccent.swiftUIColor)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }

@@ -19,33 +19,183 @@ public enum PlaybackState: Sendable, Equatable {
     case error(String)
 }
 
-/// Unified PCM decoder abstraction supporting both local `SFBAudioEngine.AudioDecoder`
-/// and remote `BufferedRemoteInputSource` via `AudioToolbox` callbacks.
+/// Thread-safe one-shot wait helper immune to libdispatch semaphore deinit traps on timeout.
+private final class BoundedSignal: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var signaled = false
+
+    func signal() {
+        condition.lock()
+        signaled = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    @discardableResult
+    func wait(timeoutSeconds: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        condition.lock()
+        defer { condition.unlock() }
+        while !signaled {
+            if !condition.wait(until: deadline) {
+                return signaled
+            }
+        }
+        return true
+    }
+}
+
+/// Thread-safe bounded counter for in-flight `AVAudioPlayerNode` buffers (immune to semaphore traps).
+private final class InFlightBufferGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var inFlight = 0
+    private let limit: Int
+
+    init(limit: Int) {
+        self.limit = max(1, limit)
+    }
+
+    func waitForSlot(isCancelled: () -> Bool) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        while inFlight >= limit {
+            if isCancelled() { return false }
+            _ = condition.wait(until: Date().addingTimeInterval(0.15))
+        }
+        if isCancelled() { return false }
+        inFlight += 1
+        return true
+    }
+
+    func releaseSlot() {
+        condition.lock()
+        inFlight = max(0, inFlight - 1)
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func waitUntilDrained(timeoutSeconds: TimeInterval = 3.0) {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        condition.lock()
+        defer { condition.unlock() }
+        while inFlight > 0 {
+            if !condition.wait(until: deadline) {
+                break
+            }
+        }
+    }
+}
+
+/// Unified PCM decoder abstraction outputting a canonical `AVAudioFormat`
+/// so `AVAudioEngine` never needs to disconnect/reconnect nodes across tracks.
 protocol PCMTrackDecoder: AnyObject, Sendable {
-    var processingFormat: AVAudioFormat { get }
-    var frameLength: AVAudioFramePosition { get }
+    var outputFormat: AVAudioFormat { get }
+    var sourceSampleRate: Double { get }
+    var durationSeconds: TimeInterval { get }
     var supportsSeeking: Bool { get }
-    func seek(toFrame frame: AVAudioFramePosition) throws
+    func seek(toSeconds seconds: TimeInterval) throws
     func decode(into buffer: AVAudioPCMBuffer) throws
+}
+
+private func formatOSStatus(_ status: OSStatus) -> String {
+    let u = UInt32(bitPattern: status)
+    let bytes: [UInt8] = [
+        UInt8((u >> 24) & 0xff),
+        UInt8((u >> 16) & 0xff),
+        UInt8((u >> 8) & 0xff),
+        UInt8(u & 0xff)
+    ]
+    let isPrintable = bytes.allSatisfy { $0 >= 32 && $0 <= 126 }
+    if isPrintable, let fourCC = String(bytes: bytes, encoding: .ascii) {
+        return "\(status) ('\(fourCC)')"
+    }
+    return "\(status)"
 }
 
 final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
     private let decoder: AudioDecoder
+    private let converter: AVAudioConverter?
+    private let sourceFormat: AVAudioFormat
+    public let outputFormat: AVAudioFormat
+    public let sourceSampleRate: Double
+    public let durationSeconds: TimeInterval
 
-    init(url: URL) throws {
-        self.decoder = try AudioDecoder(url: url)
+    init(url: URL, canonicalFormat: AVAudioFormat) throws {
+        let decoder = try AudioDecoder(url: url)
+        self.decoder = decoder
+        self.sourceFormat = decoder.processingFormat
+        self.outputFormat = canonicalFormat
+        self.sourceSampleRate = max(1, sourceFormat.sampleRate)
+        self.durationSeconds = decoder.length > 0 ? Double(decoder.length) / self.sourceSampleRate : 0
+
+        let needsConvert = sourceFormat.sampleRate != canonicalFormat.sampleRate
+            || sourceFormat.channelCount != canonicalFormat.channelCount
+            || sourceFormat.commonFormat != canonicalFormat.commonFormat
+            || sourceFormat.isInterleaved != canonicalFormat.isInterleaved
+        if needsConvert {
+            guard let conv = AVAudioConverter(from: sourceFormat, to: canonicalFormat) else {
+                AppLogger.shared.error("AudioEngine", "Failed to create AVAudioConverter from \(sourceFormat) to \(canonicalFormat)")
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioFormatUnsupportedDataFormatError))
+            }
+            self.converter = conv
+        } else {
+            self.converter = nil
+        }
     }
 
-    var processingFormat: AVAudioFormat { decoder.processingFormat }
-    var frameLength: AVAudioFramePosition { decoder.length }
     var supportsSeeking: Bool { decoder.supportsSeeking }
 
-    func seek(toFrame frame: AVAudioFramePosition) throws {
-        try decoder.seek(to: frame)
+    func seek(toSeconds seconds: TimeInterval) throws {
+        let targetFrame = AVAudioFramePosition(max(0, seconds) * sourceSampleRate)
+        try decoder.seek(to: targetFrame)
+        converter?.reset()
     }
 
     func decode(into buffer: AVAudioPCMBuffer) throws {
-        try decoder.decode(into: buffer)
+        guard let converter else {
+            try decoder.decode(into: buffer)
+            return
+        }
+        let ratio = sourceFormat.sampleRate / max(1, outputFormat.sampleRate)
+        let inputCapacity = max(512, AVAudioFrameCount(ceil(Double(buffer.frameCapacity) * ratio)) + 128)
+        guard let inputBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: inputCapacity) else {
+            buffer.frameLength = 0
+            return
+        }
+        var conversionError: NSError?
+        var reachedEOF = false
+        let state = OSAllocatedUnfairLock(initialState: false)
+        let status = converter.convert(to: buffer, error: &conversionError) { _, outStatus in
+            let alreadySupplied = state.withLock { done -> Bool in
+                if done { return true }
+                done = true
+                return false
+            }
+            if alreadySupplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            do {
+                try self.decoder.decode(into: inputBuffer)
+            } catch {
+                outStatus.pointee = .endOfStream
+                reachedEOF = true
+                return nil
+            }
+            if inputBuffer.frameLength == 0 {
+                outStatus.pointee = .endOfStream
+                reachedEOF = true
+                return nil
+            }
+            outStatus.pointee = .haveData
+            return inputBuffer
+        }
+        if status == .error, let conversionError {
+            throw conversionError
+        }
+        if reachedEOF && buffer.frameLength == 0 {
+            buffer.frameLength = 0
+        }
     }
 }
 
@@ -54,8 +204,9 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
     private var audioFileID: AudioFileID?
     private var extAudioFile: ExtAudioFileRef?
     private let clientBox: UnsafeMutableRawPointer
-    public let processingFormat: AVAudioFormat
-    public let frameLength: AVAudioFramePosition
+    public let outputFormat: AVAudioFormat
+    public let sourceSampleRate: Double
+    public let durationSeconds: TimeInterval
     public let supportsSeeking: Bool = true
 
     /// Maps a file extension or codec string to an `AudioFileTypeID` hint for `AudioFileOpenWithCallbacks`.
@@ -85,8 +236,13 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         }
     }
 
-    init(remoteSource: BufferedRemoteInputSource, fileTypeHint: AudioFileTypeID = 0) throws {
+    init(
+        remoteSource: BufferedRemoteInputSource,
+        canonicalFormat: AVAudioFormat,
+        fileTypeHint: AudioFileTypeID = 0
+    ) throws {
         self.remoteSource = remoteSource
+        self.outputFormat = canonicalFormat
         self.clientBox = Unmanaged.passRetained(remoteSource).toOpaque()
 
         let readProc: AudioFile_ReadProc = { clientData, position, requestCount, buffer, actualCount in
@@ -109,13 +265,18 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
             }
 
             if position != source.currentOffset {
-                let semaphore = DispatchSemaphore(value: 0)
+                let sig = BoundedSignal()
                 Task.detached(priority: .userInitiated) {
                     try? await source.seek(toOffset: position)
-                    semaphore.signal()
+                    sig.signal()
                 }
-                semaphore.wait()
+                if !sig.wait(timeoutSeconds: 20.0) {
+                    AppLogger.shared.warning("AudioEngine", "Remote seek timed out at offset \(position)")
+                    actualCount.pointee = 0
+                    return kAudioFileUnspecifiedError
+                }
             }
+
             let immediate = source.read(into: buffer, count: clampedRequest)
             if immediate > 0 {
                 actualCount.pointee = UInt32(immediate)
@@ -125,14 +286,29 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                 actualCount.pointee = 0
                 return kAudioFileEndOfFileError
             }
-            let semaphore = DispatchSemaphore(value: 0)
+
+            let sig = BoundedSignal()
             let dataBox = OSAllocatedUnfairLock(initialState: Data())
+            let errBox = OSAllocatedUnfairLock<Error?>(initialState: nil)
             Task.detached(priority: .userInitiated) {
-                let fetched = (try? await source.readAsync(count: clampedRequest)) ?? Data()
-                dataBox.withLock { $0 = fetched }
-                semaphore.signal()
+                do {
+                    let fetched = try await source.readAsync(count: clampedRequest)
+                    dataBox.withLock { $0 = fetched }
+                } catch {
+                    errBox.withLock { $0 = error }
+                }
+                sig.signal()
             }
-            semaphore.wait()
+            if !sig.wait(timeoutSeconds: 20.0) {
+                AppLogger.shared.warning("AudioEngine", "Remote readAsync timed out at offset \(position) len=\(clampedRequest)")
+                actualCount.pointee = 0
+                return kAudioFileUnspecifiedError
+            }
+            if let err = errBox.withLock({ $0 }) {
+                AppLogger.shared.error("AudioEngine", "Remote readAsync error at offset \(position): \(err.localizedDescription)")
+                actualCount.pointee = 0
+                return kAudioFileUnspecifiedError
+            }
             let data = dataBox.withLock { $0 }
             if !data.isEmpty {
                 data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: data.count)
@@ -161,12 +337,13 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 
         // Retry without hint if hinted open failed (e.g. mislabeled container extension).
         if openStatus != noErr && fileTypeHint != 0 {
-            let sem = DispatchSemaphore(value: 0)
+            AppLogger.shared.warning("AudioEngine", "AudioFileOpenWithCallbacks(hint=\(fileTypeHint)) failed: \(formatOSStatus(openStatus)); retrying with hint=0")
+            let sig = BoundedSignal()
             Task.detached(priority: .userInitiated) {
                 try? await remoteSource.seek(toOffset: 0)
-                sem.signal()
+                sig.signal()
             }
-            sem.wait()
+            _ = sig.wait(timeoutSeconds: 10.0)
             openStatus = AudioFileOpenWithCallbacks(
                 clientBox,
                 readProc,
@@ -180,10 +357,16 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 
         guard openStatus == noErr, let afID else {
             Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+            let errDetail = remoteSource.lastError?.localizedDescription ?? "AudioFileOpenWithCallbacks status \(formatOSStatus(openStatus))"
+            AppLogger.shared.error("AudioEngine", "Failed to open remote stream decoder for \(remoteSource.track.audioFormat): \(errDetail)")
             if let lastError = remoteSource.lastError {
                 throw lastError
             }
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(openStatus))
+            throw NSError(
+                domain: NSOSStatusErrorDomain,
+                code: Int(openStatus),
+                userInfo: [NSLocalizedDescriptionKey: "無法開啟音訊串流：\(formatOSStatus(openStatus))"]
+            )
         }
         self.audioFileID = afID
 
@@ -192,31 +375,59 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         guard wrapStatus == noErr, let extRef else {
             AudioFileClose(afID)
             Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(wrapStatus))
+            AppLogger.shared.error("AudioEngine", "ExtAudioFileWrapAudioFileID failed: \(formatOSStatus(wrapStatus))")
+            throw NSError(
+                domain: NSOSStatusErrorDomain,
+                code: Int(wrapStatus),
+                userInfo: [NSLocalizedDescriptionKey: "無法初始化解碼器：\(formatOSStatus(wrapStatus))"]
+            )
         }
         self.extAudioFile = extRef
 
         var fileFormat = AudioStreamBasicDescription()
         var propSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileDataFormat, &propSize, &fileFormat)
+        let getFmtStatus = ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileDataFormat, &propSize, &fileFormat)
+        if getFmtStatus != noErr {
+            AppLogger.shared.warning("AudioEngine", "ExtAudioFileGetProperty(FileDataFormat) status \(formatOSStatus(getFmtStatus))")
+        }
 
-        let sampleRate = fileFormat.mSampleRate > 0 ? fileFormat.mSampleRate : 44_100
-        let channels = max(1, AVAudioChannelCount(fileFormat.mChannelsPerFrame))
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels) else {
+        let resolvedSourceRate = fileFormat.mSampleRate > 0 ? fileFormat.mSampleRate : canonicalFormat.sampleRate
+        self.sourceSampleRate = resolvedSourceRate
+
+        // Convert directly to canonical AVAudioEngine format (e.g. 48kHz / 2ch Float32 non-interleaved)
+        // so AVAudioEngine never needs graph teardown or crashes on hi-res/mono tracks.
+        var clientASBD = canonicalFormat.streamDescription.pointee
+        let setFmtStatus = ExtAudioFileSetProperty(
+            extRef,
+            kExtAudioFileProperty_ClientDataFormat,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
+            &clientASBD
+        )
+        if setFmtStatus != noErr {
             ExtAudioFileDispose(extRef)
             AudioFileClose(afID)
             Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioFormatUnsupportedDataFormatError))
+            AppLogger.shared.error("AudioEngine", "ExtAudioFileSetProperty(ClientDataFormat) failed: \(formatOSStatus(setFmtStatus))")
+            throw NSError(
+                domain: NSOSStatusErrorDomain,
+                code: Int(setFmtStatus),
+                userInfo: [NSLocalizedDescriptionKey: "不支援此音訊格式轉換：\(formatOSStatus(setFmtStatus))"]
+            )
         }
-        self.processingFormat = format
-
-        var asbd = format.streamDescription.pointee
-        ExtAudioFileSetProperty(extRef, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &asbd)
 
         var totalFrames: Int64 = 0
         var frameSize = UInt32(MemoryLayout<Int64>.size)
-        ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileLengthFrames, &frameSize, &totalFrames)
-        self.frameLength = totalFrames
+        let getLenStatus = ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileLengthFrames, &frameSize, &totalFrames)
+        if getLenStatus == noErr && totalFrames > 0 && resolvedSourceRate > 0 {
+            self.durationSeconds = Double(totalFrames) / resolvedSourceRate
+        } else {
+            self.durationSeconds = 0
+        }
+
+        AppLogger.shared.info(
+            "AudioEngine",
+            "Opened remote stream decoder: format=\(remoteSource.track.audioFormat) srcSR=\(Int(resolvedSourceRate)) srcCh=\(fileFormat.mChannelsPerFrame) outSR=\(Int(canonicalFormat.sampleRate)) outCh=\(canonicalFormat.channelCount) dur=\(String(format: "%.1f", self.durationSeconds))s"
+        )
     }
 
     deinit {
@@ -225,10 +436,12 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
     }
 
-    func seek(toFrame frame: AVAudioFramePosition) throws {
+    func seek(toSeconds seconds: TimeInterval) throws {
         guard let extAudioFile else { return }
-        let status = ExtAudioFileSeek(extAudioFile, frame)
+        let targetFrame = AVAudioFramePosition(max(0, seconds) * sourceSampleRate)
+        let status = ExtAudioFileSeek(extAudioFile, targetFrame)
         if status != noErr {
+            AppLogger.shared.error("AudioEngine", "ExtAudioFileSeek(\(targetFrame)) failed: \(formatOSStatus(status))")
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
     }
@@ -238,6 +451,7 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         var framesToRead = buffer.frameCapacity
         let status = ExtAudioFileRead(extAudioFile, &framesToRead, buffer.mutableAudioBufferList)
         if status != noErr {
+            AppLogger.shared.error("AudioEngine", "ExtAudioFileRead failed: \(formatOSStatus(status))")
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
         buffer.frameLength = framesToRead
@@ -282,6 +496,8 @@ public final class AudioPlayerEngine {
     private let playerNode = AVAudioPlayerNode()
     private let timePitchNode = AVAudioUnitTimePitch()
     private let replayGainMixer = AVAudioMixerNode()
+    private let canonicalFormat: AVAudioFormat
+    private let engineRunningBox = OSAllocatedUnfairLock(initialState: false)
 
     private let offlineCacheManager: OfflineCacheManager?
     private let providerResolver: @Sendable (UUID) async -> (any RemoteMediaProvider)?
@@ -289,11 +505,10 @@ public final class AudioPlayerEngine {
     private var activeInputSource: BufferedRemoteInputSource?
     private var activeDecoder: (any PCMTrackDecoder)?
     private var activeArtworkImage: UIImage?
-    private var connectedFormat: AVAudioFormat?
     private var loadGeneration: UInt64 = 0
-    private var decodeTask: Task<Void, Never>?
+    private var decodeCancelToken: DecodeCancelToken?
+    private let decodeQueue = DispatchQueue(label: "com.olien.player.audio.decode", qos: .userInitiated)
     private var progressTimer: Task<Void, Never>?
-    private var currentSampleRate: Double = 44_100
     private var seekOffsetSeconds: TimeInterval = 0
     private var isEngineConfigured = false
 
@@ -315,6 +530,11 @@ public final class AudioPlayerEngine {
         self.replayGainConfig = replayGainConfig
         self.offlineCacheManager = offlineCacheManager
         self.providerResolver = providerResolver
+
+        // Canonical 48 kHz stereo Float32 format keeps the AVAudioEngine graph immutable across all tracks.
+        let safeFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)
+            ?? AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
+        self.canonicalFormat = safeFormat
 
         configureAudioGraph()
         wireSystemCallbacks()
@@ -349,10 +569,12 @@ public final class AudioPlayerEngine {
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
+            engineRunningBox.withLock { $0 = audioEngine.isRunning }
             playerNode.play()
             playbackState = .playing
             syncNowPlaying(rate: Double(playbackRate))
         } catch {
+            AppLogger.shared.error("AudioEngine", "resume failed: \(error.localizedDescription)")
             playbackState = .error(error.localizedDescription)
         }
     }
@@ -418,7 +640,6 @@ public final class AudioPlayerEngine {
         elapsedTime = clampedTime
 
         decodeCancelToken?.cancel()
-        decodeTask?.cancel()
         playerNode.stop()
 
         do {
@@ -430,19 +651,20 @@ public final class AudioPlayerEngine {
                 decoder = try await makeDecoder(for: item.track, inputSource: inputSource)
                 activeDecoder = decoder
             }
-            let targetFrame = AVAudioFramePosition(clampedTime * decoder.processingFormat.sampleRate)
             if decoder.supportsSeeking {
-                try decoder.seek(toFrame: targetFrame)
+                try decoder.seek(toSeconds: clampedTime)
             }
-            startDecodeLoop(decoder: decoder, startFrameTime: clampedTime, itemID: item.id)
+            if !audioEngine.isRunning {
+                try audioEngine.start()
+            }
+            engineRunningBox.withLock { $0 = audioEngine.isRunning }
+            startDecodeLoop(decoder: decoder, itemID: item.id)
             if playbackState == .playing {
-                if !audioEngine.isRunning {
-                    try audioEngine.start()
-                }
                 playerNode.play()
             }
             syncNowPlaying(rate: playbackState == .playing ? Double(playbackRate) : 0.0)
         } catch {
+            AppLogger.shared.error("AudioEngine", "seek(\(clampedTime)) failed: \(error.localizedDescription)")
             playbackState = .error(error.localizedDescription)
         }
     }
@@ -450,11 +672,13 @@ public final class AudioPlayerEngine {
     public func stop() {
         loadGeneration &+= 1
         decodeCancelToken?.cancel()
-        decodeTask?.cancel()
-        decodeTask = nil
         progressTimer?.cancel()
         progressTimer = nil
+        engineRunningBox.withLock { $0 = false }
         playerNode.stop()
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
         gaplessScheduler.invalidatePrepared()
         activeDecoder = nil
         activeInputSource?.close()
@@ -505,33 +729,14 @@ public final class AudioPlayerEngine {
         audioEngine.attach(equalizer.audioUnit)
         audioEngine.attach(replayGainMixer)
 
-        audioEngine.connect(playerNode, to: timePitchNode, format: nil)
-        audioEngine.connect(timePitchNode, to: equalizer.audioUnit, format: nil)
-        audioEngine.connect(equalizer.audioUnit, to: replayGainMixer, format: nil)
+        // Single immutable canonical format eliminates ALL mid-playback disconnect/reconnect crashes.
+        audioEngine.connect(playerNode, to: timePitchNode, format: canonicalFormat)
+        audioEngine.connect(timePitchNode, to: equalizer.audioUnit, format: canonicalFormat)
+        audioEngine.connect(equalizer.audioUnit, to: replayGainMixer, format: canonicalFormat)
         audioEngine.connect(replayGainMixer, to: audioEngine.mainMixerNode, format: nil)
-        isEngineConfigured = true
-    }
-
-    /// Reconnects `playerNode -> timePitchNode` when the decoded PCM format changes
-    /// (e.g. 44.1kHz stereo -> 96kHz stereo) so AVAudioEngine never mismatches sample rates or crashes.
-    private func ensureConnectedFormat(_ format: AVAudioFormat) {
-        if let connected = connectedFormat,
-           connected.sampleRate == format.sampleRate,
-           connected.channelCount == format.channelCount,
-           connected.commonFormat == format.commonFormat,
-           connected.isInterleaved == format.isInterleaved {
-            return
-        }
-        let wasRunning = audioEngine.isRunning
-        if wasRunning {
-            audioEngine.stop()
-        }
-        audioEngine.disconnectNodeInput(timePitchNode)
-        audioEngine.disconnectNodeInput(equalizer.audioUnit)
-        audioEngine.connect(playerNode, to: timePitchNode, format: format)
-        audioEngine.connect(timePitchNode, to: equalizer.audioUnit, format: format)
-        connectedFormat = format
         audioEngine.prepare()
+        isEngineConfigured = true
+        AppLogger.shared.info("AudioEngine", "Configured immutable audio graph at \(Int(canonicalFormat.sampleRate))Hz / \(canonicalFormat.channelCount)ch")
     }
 
     private func wireSystemCallbacks() {
@@ -567,7 +772,6 @@ public final class AudioPlayerEngine {
         let myGeneration = loadGeneration
 
         decodeCancelToken?.cancel()
-        decodeTask?.cancel()
         playerNode.stop()
         activeDecoder = nil
         activeInputSource?.close()
@@ -583,6 +787,11 @@ public final class AudioPlayerEngine {
         applyReplayGainToMixer()
         onTrackChanged?(item.track)
 
+        AppLogger.shared.info(
+            "AudioEngine",
+            "Loading track: format=\(item.track.audioFormat) size=\(item.track.fileSize) ext=\((item.track.filePath as NSString).pathExtension)"
+        )
+
         do {
             try sessionCoordinator.activate()
 
@@ -592,7 +801,9 @@ public final class AudioPlayerEngine {
             } else {
                 guard let provider = await providerResolver(item.track.serverID) else {
                     if loadGeneration == myGeneration {
-                        playbackState = .error("無法連線到媒體伺服器，請檢查設定。")
+                        let msg = "無法連線到媒體伺服器，請檢查設定。"
+                        AppLogger.shared.error("AudioEngine", "Provider resolver returned nil for serverID=\(item.track.serverID.uuidString)")
+                        playbackState = .error(msg)
                     }
                     return
                 }
@@ -616,17 +827,16 @@ public final class AudioPlayerEngine {
                 return
             }
             activeDecoder = decoder
-            currentSampleRate = decoder.processingFormat.sampleRate
-            if decoder.frameLength > 0 && currentSampleRate > 0 {
-                duration = Double(decoder.frameLength) / currentSampleRate
+            if decoder.durationSeconds > 0 {
+                duration = decoder.durationSeconds
             }
 
-            ensureConnectedFormat(decoder.processingFormat)
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
+            engineRunningBox.withLock { $0 = audioEngine.isRunning }
 
-            startDecodeLoop(decoder: decoder, startFrameTime: 0, itemID: item.id)
+            startDecodeLoop(decoder: decoder, itemID: item.id)
             if !isCastActive {
                 playerNode.play()
                 playbackState = .playing
@@ -638,18 +848,18 @@ public final class AudioPlayerEngine {
         } catch {
             if loadGeneration == myGeneration {
                 let message = activeInputSource?.lastError?.localizedDescription ?? error.localizedDescription
+                AppLogger.shared.error("AudioEngine", "loadAndPlay failed: \(message)")
                 playbackState = .error(message)
             }
         }
     }
 
-    private var decodeCancelToken: DecodeCancelToken?
-    private let decodeQueue = DispatchQueue(label: "com.symfonium.audio.decode", qos: .userInitiated)
-
     private func makeDecoder(for track: Track, inputSource: BufferedRemoteInputSource) async throws -> any PCMTrackDecoder {
+        let canonical = self.canonicalFormat
         if let localURL = await offlineCacheManager?.cachedFileURL(for: track) {
+            AppLogger.shared.info("AudioEngine", "Decoding from offline cache: \(localURL.lastPathComponent)")
             return try await Task.detached(priority: .userInitiated) {
-                try SFBLocalTrackDecoder(url: localURL)
+                try SFBLocalTrackDecoder(url: localURL, canonicalFormat: canonical)
             }.value
         }
         let hint = RemoteStreamTrackDecoder.fileTypeHint(
@@ -657,57 +867,71 @@ public final class AudioPlayerEngine {
             audioFormat: track.audioFormat
         )
         return try await Task.detached(priority: .userInitiated) {
-            try RemoteStreamTrackDecoder(remoteSource: inputSource, fileTypeHint: hint)
+            try RemoteStreamTrackDecoder(
+                remoteSource: inputSource,
+                canonicalFormat: canonical,
+                fileTypeHint: hint
+            )
         }.value
     }
 
-    private func startDecodeLoop(decoder: any PCMTrackDecoder, startFrameTime: TimeInterval, itemID: UUID) {
+    private func startDecodeLoop(decoder: any PCMTrackDecoder, itemID: UUID) {
         decodeCancelToken?.cancel()
-        decodeTask?.cancel()
         let token = DecodeCancelToken()
         decodeCancelToken = token
 
-        let format = decoder.processingFormat
+        let format = decoder.outputFormat
         let frameCapacity: AVAudioFrameCount = 8192
         let playerNode = self.playerNode
+        let engineRunningBox = self.engineRunningBox
 
         decodeQueue.async { [weak self] in
-            let maxInFlight = 4
-            let inFlightSemaphore = DispatchSemaphore(value: maxInFlight)
+            let gate = InFlightBufferGate(limit: 4)
+            var didEmitError: String?
 
             while !token.isCancelled {
-                inFlightSemaphore.wait()
-                if token.isCancelled {
-                    inFlightSemaphore.signal()
+                guard gate.waitForSlot(isCancelled: { token.isCancelled }) else {
                     break
                 }
-
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity) else {
-                    inFlightSemaphore.signal()
+                    gate.releaseSlot()
+                    didEmitError = "無法建立音訊緩衝區。"
                     break
                 }
                 do {
                     try decoder.decode(into: buffer)
                 } catch {
-                    inFlightSemaphore.signal()
+                    gate.releaseSlot()
+                    didEmitError = error.localizedDescription
+                    AppLogger.shared.error("AudioEngine", "Decode loop error: \(error.localizedDescription)")
                     break
                 }
                 if buffer.frameLength == 0 {
-                    inFlightSemaphore.signal()
+                    gate.releaseSlot()
+                    break
+                }
+                // Never call scheduleBuffer on a stopped engine — prevents ObjC NSException crashes.
+                guard !token.isCancelled, engineRunningBox.withLock({ $0 }) else {
+                    gate.releaseSlot()
                     break
                 }
 
                 playerNode.scheduleBuffer(buffer) {
-                    inFlightSemaphore.signal()
+                    gate.releaseSlot()
                 }
             }
 
             if !token.isCancelled {
-                for _ in 0..<maxInFlight {
-                    inFlightSemaphore.wait()
-                }
-                Task { @MainActor [weak self] in
-                    await self?.handleTrackDecodeCompleted(for: itemID)
+                gate.waitUntilDrained(timeoutSeconds: 3.0)
+                if let errMessage = didEmitError {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.queue.currentItem?.id == itemID else { return }
+                        self.playbackState = .error(errMessage)
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        await self?.handleTrackDecodeCompleted(for: itemID)
+                    }
                 }
             }
         }
@@ -733,6 +957,7 @@ public final class AudioPlayerEngine {
                     self.bufferProgress = min(1.0, max(0.0, Double(bufferedEnd) / Double(source.totalLength)))
                 }
                 if self.playbackState == .playing,
+                   self.audioEngine.isRunning,
                    let nodeTime = self.playerNode.lastRenderTime,
                    let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime),
                    playerTime.sampleTime >= 0 {
