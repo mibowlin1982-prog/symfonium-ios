@@ -569,7 +569,8 @@ public final class AudioPlayerEngine {
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
-            engineRunningBox.withLock { $0 = audioEngine.isRunning }
+            let running = audioEngine.isRunning
+            engineRunningBox.withLock { $0 = running }
             playerNode.play()
             playbackState = .playing
             syncNowPlaying(rate: Double(playbackRate))
@@ -657,7 +658,8 @@ public final class AudioPlayerEngine {
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
-            engineRunningBox.withLock { $0 = audioEngine.isRunning }
+            let running = audioEngine.isRunning
+            engineRunningBox.withLock { $0 = running }
             startDecodeLoop(decoder: decoder, itemID: item.id)
             if playbackState == .playing {
                 playerNode.play()
@@ -834,7 +836,8 @@ public final class AudioPlayerEngine {
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
-            engineRunningBox.withLock { $0 = audioEngine.isRunning }
+            let running = audioEngine.isRunning
+            engineRunningBox.withLock { $0 = running }
 
             startDecodeLoop(decoder: decoder, itemID: item.id)
             if !isCastActive {
