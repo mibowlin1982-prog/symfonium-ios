@@ -523,6 +523,10 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
                     break
                 }
 
+                if nextOffset == startOffset {
+                    AppLogger.shared.step("Streaming", "prefetch first chunk bytes=\(chunk.count) offset=\(nextOffset) total=\(knownTotal)")
+                }
+
                 // Write full chunk into ring buffer, waiting for space if needed.
                 var writtenTotal = 0
                 while writtenTotal < chunk.count {

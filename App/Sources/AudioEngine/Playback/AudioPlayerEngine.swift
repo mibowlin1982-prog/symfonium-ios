@@ -248,6 +248,13 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         let readProc: AudioFile_ReadProc = { clientData, position, requestCount, buffer, actualCount in
             let source = Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientData).takeUnretainedValue()
             let total = source.totalLength
+            if position < 1024 || position >= max(0, total - 131_072) {
+                AppLogger.shared.step("AudioEngine", "readProc pos=\(position) req=\(requestCount) cur=\(source.currentOffset) total=\(total)")
+            }
+            guard position >= 0, requestCount > 0 else {
+                actualCount.pointee = 0
+                return kAudioFileEndOfFileError
+            }
             if total > 0 && position >= total {
                 actualCount.pointee = 0
                 return kAudioFileEndOfFileError
@@ -311,8 +318,9 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
             }
             let data = dataBox.withLock { $0 }
             if !data.isEmpty {
-                data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: data.count)
-                actualCount.pointee = UInt32(data.count)
+                let copyCount = min(data.count, clampedRequest)
+                data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: copyCount)
+                actualCount.pointee = UInt32(copyCount)
                 return noErr
             }
             actualCount.pointee = 0
@@ -507,6 +515,7 @@ public final class AudioPlayerEngine {
     private var activeArtworkImage: UIImage?
     private var loadGeneration: UInt64 = 0
     private var decodeCancelToken: DecodeCancelToken?
+    private let openQueue = DispatchQueue(label: "com.olien.player.audio.open", qos: .userInitiated)
     private let decodeQueue = DispatchQueue(label: "com.olien.player.audio.decode", qos: .userInitiated)
     private var progressTimer: Task<Void, Never>?
     private var seekOffsetSeconds: TimeInterval = 0
@@ -789,17 +798,19 @@ public final class AudioPlayerEngine {
         applyReplayGainToMixer()
         onTrackChanged?(item.track)
 
-        AppLogger.shared.info(
+        AppLogger.shared.step(
             "AudioEngine",
             "Loading track: format=\(item.track.audioFormat) size=\(item.track.fileSize) ext=\((item.track.filePath as NSString).pathExtension)"
         )
 
         do {
+            AppLogger.shared.step("AudioEngine", "Step 1: activating AVAudioSession")
             try sessionCoordinator.activate()
 
             let inputSource: BufferedRemoteInputSource
             if let prebuffered = gaplessScheduler.consumePreparedSource(for: item.id) {
                 inputSource = prebuffered
+                AppLogger.shared.step("AudioEngine", "Step 2: using prebuffered source")
             } else {
                 guard let provider = await providerResolver(item.track.serverID) else {
                     if loadGeneration == myGeneration {
@@ -814,8 +825,10 @@ public final class AudioPlayerEngine {
                     provider: provider,
                     offlineCacheManager: offlineCacheManager
                 )
+                AppLogger.shared.step("AudioEngine", "Step 3: opening BufferedRemoteInputSource")
                 try await source.open()
                 inputSource = source
+                AppLogger.shared.step("AudioEngine", "Step 3 OK: totalLength=\(source.totalLength)")
             }
 
             guard loadGeneration == myGeneration else {
@@ -824,7 +837,9 @@ public final class AudioPlayerEngine {
             }
             activeInputSource = inputSource
 
+            AppLogger.shared.step("AudioEngine", "Step 4: creating decoder")
             let decoder = try await makeDecoder(for: item.track, inputSource: inputSource)
+            AppLogger.shared.step("AudioEngine", "Step 4 OK: decoder ready dur=\(String(format: "%.1f", decoder.durationSeconds))s")
             guard loadGeneration == myGeneration else {
                 return
             }
@@ -833,21 +848,25 @@ public final class AudioPlayerEngine {
                 duration = decoder.durationSeconds
             }
 
+            AppLogger.shared.step("AudioEngine", "Step 5: starting AVAudioEngine (isRunning=\(audioEngine.isRunning))")
             if !audioEngine.isRunning {
                 try audioEngine.start()
             }
             let running = audioEngine.isRunning
             engineRunningBox.withLock { $0 = running }
 
+            AppLogger.shared.step("AudioEngine", "Step 6: starting decode loop & playerNode.play")
             startDecodeLoop(decoder: decoder, itemID: item.id)
             if !isCastActive {
                 playerNode.play()
                 playbackState = .playing
+                AppLogger.shared.step("AudioEngine", "Step 7: syncing NowPlaying")
                 syncNowPlaying(rate: Double(playbackRate))
             } else {
                 playbackState = .casted
             }
             startProgressMonitor()
+            AppLogger.shared.step("AudioEngine", "Step 8: playback started successfully")
         } catch {
             if loadGeneration == myGeneration {
                 let message = activeInputSource?.lastError?.localizedDescription ?? error.localizedDescription
@@ -860,22 +879,37 @@ public final class AudioPlayerEngine {
     private func makeDecoder(for track: Track, inputSource: BufferedRemoteInputSource) async throws -> any PCMTrackDecoder {
         let canonical = self.canonicalFormat
         if let localURL = await offlineCacheManager?.cachedFileURL(for: track) {
-            AppLogger.shared.info("AudioEngine", "Decoding from offline cache: \(localURL.lastPathComponent)")
-            return try await Task.detached(priority: .userInitiated) {
-                try SFBLocalTrackDecoder(url: localURL, canonicalFormat: canonical)
-            }.value
+            AppLogger.shared.step("AudioEngine", "Decoding from offline cache: \(localURL.lastPathComponent)")
+            return try await withCheckedThrowingContinuation { continuation in
+                openQueue.async {
+                    do {
+                        let decoder = try SFBLocalTrackDecoder(url: localURL, canonicalFormat: canonical)
+                        continuation.resume(returning: decoder)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
         }
         let hint = RemoteStreamTrackDecoder.fileTypeHint(
             filePath: track.filePath,
             audioFormat: track.audioFormat
         )
-        return try await Task.detached(priority: .userInitiated) {
-            try RemoteStreamTrackDecoder(
-                remoteSource: inputSource,
-                canonicalFormat: canonical,
-                fileTypeHint: hint
-            )
-        }.value
+        AppLogger.shared.step("AudioEngine", "Opening RemoteStreamTrackDecoder on GCD queue (hint=\(hint))")
+        return try await withCheckedThrowingContinuation { continuation in
+            openQueue.async {
+                do {
+                    let decoder = try RemoteStreamTrackDecoder(
+                        remoteSource: inputSource,
+                        canonicalFormat: canonical,
+                        fileTypeHint: hint
+                    )
+                    continuation.resume(returning: decoder)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     private func startDecodeLoop(decoder: any PCMTrackDecoder, itemID: UUID) {

@@ -38,7 +38,7 @@ public final class AppLogger: @unchecked Sendable {
         var crashHandlersInstalled = false
     }
 
-    // Stored statically so async-signal-safe POSIX signal handlers can write directly to disk.
+    // Stored statically so POSIX signal handlers can write directly to disk.
     nonisolated(unsafe) private static var crashFileDescriptor: Int32 = -1
     nonisolated(unsafe) private static var previousExceptionHandler: NSUncaughtExceptionHandler?
 
@@ -84,6 +84,11 @@ public final class AppLogger: @unchecked Sendable {
 
     public func crash(_ category: String, _ message: String) {
         log(level: .crash, category: category, message: message, synchronous: true)
+    }
+
+    /// Writes an info breadcrumb synchronously to disk so steps immediately preceding a crash are preserved.
+    public func step(_ category: String, _ message: String) {
+        log(level: .info, category: category, message: message, synchronous: true)
     }
 
     public func log(
@@ -136,7 +141,7 @@ public final class AppLogger: @unchecked Sendable {
         }
         guard !alreadyInstalled else { return }
 
-        // Open log fd for async-signal-safe crash markers.
+        // Open log fd for crash markers.
         let path = currentLogURL.path
         let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
         if fd >= 0 {
@@ -174,6 +179,19 @@ public final class AppLogger: @unchecked Sendable {
                     msg.withUTF8Buffer { ptr in
                         if let base = ptr.baseAddress {
                             _ = write(fd, base, ptr.count)
+                        }
+                    }
+                    let nl: StaticString = "\n"
+                    for symbol in Thread.callStackSymbols.prefix(24) {
+                        symbol.utf8CString.withUnsafeBufferPointer { cbuf in
+                            if let base = cbuf.baseAddress, cbuf.count > 1 {
+                                _ = write(fd, base, cbuf.count - 1)
+                            }
+                        }
+                        nl.withUTF8Buffer { ptr in
+                            if let base = ptr.baseAddress {
+                                _ = write(fd, base, ptr.count)
+                            }
                         }
                     }
                     fsync(fd)
