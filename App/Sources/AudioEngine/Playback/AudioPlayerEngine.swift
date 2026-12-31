@@ -153,6 +153,7 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 
     func decode(into buffer: AVAudioPCMBuffer) throws {
         guard let converter else {
+            buffer.frameLength = buffer.frameCapacity
             try decoder.decode(into: buffer)
             return
         }
@@ -176,6 +177,7 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                 return nil
             }
             do {
+                inputBuffer.frameLength = inputBuffer.frameCapacity
                 try self.decoder.decode(into: inputBuffer)
             } catch {
                 outStatus.pointee = .endOfStream
@@ -195,6 +197,59 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         }
         if reachedEOF && buffer.frameLength == 0 {
             buffer.frameLength = 0
+        }
+    }
+}
+
+/// Thread-safe context retained for the full lifetime of an `AudioFileID` / `ExtAudioFileRef`
+/// callback session so `clientData` is never freed before `AudioFileClose`.
+private final class RemoteReadContext: @unchecked Sendable {
+    struct MutableState {
+        var headCache = Data()
+        var logCount = 0
+    }
+
+    let source: BufferedRemoteInputSource
+    let headCacheLimit = 128 * 1024
+    private let state = OSAllocatedUnfairLock(initialState: MutableState())
+
+    init(source: BufferedRemoteInputSource) {
+        self.source = source
+    }
+
+    func nextLogIndexIfAllowed(limit: Int = 16) -> Int? {
+        state.withLock { s in
+            guard s.logCount < limit else { return nil }
+            s.logCount += 1
+            return s.logCount
+        }
+    }
+
+    func readFromHeadCache(position: Int64, length: Int, into dst: UnsafeMutablePointer<UInt8>) -> Bool {
+        guard position >= 0, length > 0 else { return false }
+        return state.withLock { s in
+            let end = position + Int64(length)
+            guard end <= Int64(s.headCache.count) else { return false }
+            let startIdx = Int(position)
+            let endIdx = startIdx + length
+            s.headCache[startIdx..<endIdx].copyBytes(to: dst, count: length)
+            return true
+        }
+    }
+
+    func appendHeadCacheIfContiguous(at position: Int64, bytes: UnsafePointer<UInt8>, count: Int) {
+        guard position >= 0, count > 0 else { return }
+        state.withLock { s in
+            let currentLen = Int64(s.headCache.count)
+            guard currentLen < Int64(headCacheLimit),
+                  position <= currentLen,
+                  position + Int64(count) > currentLen else { return }
+            let skip = Int(currentLen - position)
+            let available = count - skip
+            let toCopy = min(available, headCacheLimit - s.headCache.count)
+            if toCopy > 0 {
+                s.headCache.append(bytes.advanced(by: skip), count: toCopy)
+            }
         }
     }
 }
@@ -243,14 +298,17 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
     ) throws {
         self.remoteSource = remoteSource
         self.outputFormat = canonicalFormat
-        self.clientBox = Unmanaged.passRetained(remoteSource).toOpaque()
+
+        // Retain RemoteReadContext for the entire lifetime of AudioFileID/ExtAudioFileRef.
+        // Released on init failure throws below, or in `deinit` after `AudioFileClose`.
+        let readContext = RemoteReadContext(source: remoteSource)
+        let ctxBox = Unmanaged.passRetained(readContext).toOpaque()
+        self.clientBox = ctxBox
 
         let readProc: AudioFile_ReadProc = { clientData, position, requestCount, buffer, actualCount in
-            let source = Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientData).takeUnretainedValue()
+            let context = Unmanaged<RemoteReadContext>.fromOpaque(clientData).takeUnretainedValue()
+            let source = context.source
             let total = source.totalLength
-            if position < 1024 || position >= max(0, total - 131_072) {
-                AppLogger.shared.step("AudioEngine", "readProc pos=\(position) req=\(requestCount) cur=\(source.currentOffset) total=\(total)")
-            }
             guard position >= 0, requestCount > 0 else {
                 actualCount.pointee = 0
                 return kAudioFileEndOfFileError
@@ -271,70 +329,102 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                 return kAudioFileEndOfFileError
             }
 
-            if position != source.currentOffset {
+            if context.nextLogIndexIfAllowed(limit: 16) != nil {
+                AppLogger.shared.step("AudioEngine", "readProc pos=\(position) req=\(clampedRequest) total=\(total)")
+            }
+
+            let dst = buffer.assumingMemoryBound(to: UInt8.self)
+
+            // Serve header probes from the in-memory head cache once loaded.
+            if context.readFromHeadCache(position: position, length: clampedRequest, into: dst) {
+                actualCount.pointee = UInt32(clampedRequest)
+                return noErr
+            }
+
+            // Loop until ALL requested bytes are delivered (or true EOF).
+            // Returning fewer bytes than requested causes AudioFileOpenWithCallbacks to fail with 'dta?'.
+            var totalCopied = 0
+
+            while totalCopied < clampedRequest {
+                let curPos = position + Int64(totalCopied)
+                let need = clampedRequest - totalCopied
+
+                if curPos != source.currentOffset {
+                    let sig = BoundedSignal()
+                    Task.detached(priority: .userInitiated) {
+                        try? await source.seek(toOffset: curPos)
+                        sig.signal()
+                    }
+                    if !sig.wait(timeoutSeconds: 20.0) {
+                        AppLogger.shared.warning("AudioEngine", "Remote seek timed out at offset \(curPos)")
+                        break
+                    }
+                }
+
+                let immediate = source.read(into: dst.advanced(by: totalCopied), count: need)
+                if immediate > 0 {
+                    context.appendHeadCacheIfContiguous(
+                        at: curPos,
+                        bytes: UnsafePointer(dst.advanced(by: totalCopied)),
+                        count: immediate
+                    )
+                    totalCopied += immediate
+                    continue
+                }
+                if source.isAtEOF {
+                    break
+                }
+
                 let sig = BoundedSignal()
+                let dataBox = OSAllocatedUnfairLock(initialState: Data())
+                let errBox = OSAllocatedUnfairLock<Error?>(initialState: nil)
                 Task.detached(priority: .userInitiated) {
-                    try? await source.seek(toOffset: position)
+                    do {
+                        let fetched = try await source.readAsync(count: need)
+                        dataBox.withLock { $0 = fetched }
+                    } catch {
+                        errBox.withLock { $0 = error }
+                    }
                     sig.signal()
                 }
                 if !sig.wait(timeoutSeconds: 20.0) {
-                    AppLogger.shared.warning("AudioEngine", "Remote seek timed out at offset \(position)")
-                    actualCount.pointee = 0
+                    AppLogger.shared.warning("AudioEngine", "Remote readAsync timed out at offset \(curPos) len=\(need)")
+                    break
+                }
+                if let err = errBox.withLock({ $0 }) {
+                    AppLogger.shared.error("AudioEngine", "Remote readAsync error at offset \(curPos): \(err.localizedDescription)")
+                    actualCount.pointee = UInt32(totalCopied)
                     return kAudioFileUnspecifiedError
                 }
-            }
-
-            let immediate = source.read(into: buffer, count: clampedRequest)
-            if immediate > 0 {
-                actualCount.pointee = UInt32(immediate)
-                return noErr
-            }
-            if source.isAtEOF {
-                actualCount.pointee = 0
-                return kAudioFileEndOfFileError
-            }
-
-            let sig = BoundedSignal()
-            let dataBox = OSAllocatedUnfairLock(initialState: Data())
-            let errBox = OSAllocatedUnfairLock<Error?>(initialState: nil)
-            Task.detached(priority: .userInitiated) {
-                do {
-                    let fetched = try await source.readAsync(count: clampedRequest)
-                    dataBox.withLock { $0 = fetched }
-                } catch {
-                    errBox.withLock { $0 = error }
+                let data = dataBox.withLock { $0 }
+                if data.isEmpty {
+                    break
                 }
-                sig.signal()
+                let copyCount = min(data.count, need)
+                data.copyBytes(to: dst.advanced(by: totalCopied), count: copyCount)
+                context.appendHeadCacheIfContiguous(
+                    at: curPos,
+                    bytes: UnsafePointer(dst.advanced(by: totalCopied)),
+                    count: copyCount
+                )
+                totalCopied += copyCount
             }
-            if !sig.wait(timeoutSeconds: 20.0) {
-                AppLogger.shared.warning("AudioEngine", "Remote readAsync timed out at offset \(position) len=\(clampedRequest)")
-                actualCount.pointee = 0
-                return kAudioFileUnspecifiedError
-            }
-            if let err = errBox.withLock({ $0 }) {
-                AppLogger.shared.error("AudioEngine", "Remote readAsync error at offset \(position): \(err.localizedDescription)")
-                actualCount.pointee = 0
-                return kAudioFileUnspecifiedError
-            }
-            let data = dataBox.withLock { $0 }
-            if !data.isEmpty {
-                let copyCount = min(data.count, clampedRequest)
-                data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: copyCount)
-                actualCount.pointee = UInt32(copyCount)
+
+            actualCount.pointee = UInt32(totalCopied)
+            if totalCopied > 0 {
                 return noErr
             }
-            actualCount.pointee = 0
             return source.isAtEOF ? kAudioFileEndOfFileError : kAudioFileUnspecifiedError
         }
 
         let getSizeProc: AudioFile_GetSizeProc = { clientData in
-            let source = Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientData).takeUnretainedValue()
-            return max(0, source.totalLength)
+            let context = Unmanaged<RemoteReadContext>.fromOpaque(clientData).takeUnretainedValue()
+            return max(0, context.source.totalLength)
         }
 
         var afID: AudioFileID?
         var openStatus = AudioFileOpenWithCallbacks(
-            clientBox,
+            ctxBox,
             readProc,
             nil,
             getSizeProc,
@@ -353,7 +443,7 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
             }
             _ = sig.wait(timeoutSeconds: 10.0)
             openStatus = AudioFileOpenWithCallbacks(
-                clientBox,
+                ctxBox,
                 readProc,
                 nil,
                 getSizeProc,
@@ -364,7 +454,7 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         }
 
         guard openStatus == noErr, let afID else {
-            Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+            Unmanaged<RemoteReadContext>.fromOpaque(ctxBox).release()
             let errDetail = remoteSource.lastError?.localizedDescription ?? "AudioFileOpenWithCallbacks status \(formatOSStatus(openStatus))"
             AppLogger.shared.error("AudioEngine", "Failed to open remote stream decoder for \(remoteSource.track.audioFormat): \(errDetail)")
             if let lastError = remoteSource.lastError {
@@ -382,7 +472,7 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         let wrapStatus = ExtAudioFileWrapAudioFileID(afID, false, &extRef)
         guard wrapStatus == noErr, let extRef else {
             AudioFileClose(afID)
-            Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+            Unmanaged<RemoteReadContext>.fromOpaque(ctxBox).release()
             AppLogger.shared.error("AudioEngine", "ExtAudioFileWrapAudioFileID failed: \(formatOSStatus(wrapStatus))")
             throw NSError(
                 domain: NSOSStatusErrorDomain,
@@ -414,13 +504,20 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         if setFmtStatus != noErr {
             ExtAudioFileDispose(extRef)
             AudioFileClose(afID)
-            Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+            Unmanaged<RemoteReadContext>.fromOpaque(ctxBox).release()
             AppLogger.shared.error("AudioEngine", "ExtAudioFileSetProperty(ClientDataFormat) failed: \(formatOSStatus(setFmtStatus))")
             throw NSError(
                 domain: NSOSStatusErrorDomain,
                 code: Int(setFmtStatus),
                 userInfo: [NSLocalizedDescriptionKey: "不支援此音訊格式轉換：\(formatOSStatus(setFmtStatus))"]
             )
+        }
+
+        // Explicitly reset read position to frame 0 after configuring ClientDataFormat
+        // so ExtAudioFileRead starts cleanly from the beginning of the stream.
+        let seekZeroStatus = ExtAudioFileSeek(extRef, 0)
+        if seekZeroStatus != noErr {
+            AppLogger.shared.warning("AudioEngine", "ExtAudioFileSeek(0) after ClientDataFormat returned \(formatOSStatus(seekZeroStatus))")
         }
 
         var totalFrames: Int64 = 0
@@ -441,7 +538,7 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
     deinit {
         if let extAudioFile { ExtAudioFileDispose(extAudioFile) }
         if let audioFileID { AudioFileClose(audioFileID) }
-        Unmanaged<BufferedRemoteInputSource>.fromOpaque(clientBox).release()
+        Unmanaged<RemoteReadContext>.fromOpaque(clientBox).release()
     }
 
     func seek(toSeconds seconds: TimeInterval) throws {
@@ -455,10 +552,17 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
     }
 
     func decode(into buffer: AVAudioPCMBuffer) throws {
-        guard let extAudioFile else { return }
+        guard let extAudioFile else {
+            buffer.frameLength = 0
+            return
+        }
+        // CRITICAL: A freshly allocated AVAudioPCMBuffer has frameLength == 0, which causes
+        // mutableAudioBufferList.mDataByteSize to be 0 and ExtAudioFileRead to return 0 frames immediately.
+        buffer.frameLength = buffer.frameCapacity
         var framesToRead = buffer.frameCapacity
         let status = ExtAudioFileRead(extAudioFile, &framesToRead, buffer.mutableAudioBufferList)
         if status != noErr {
+            buffer.frameLength = 0
             AppLogger.shared.error("AudioEngine", "ExtAudioFileRead failed: \(formatOSStatus(status))")
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
@@ -925,6 +1029,8 @@ public final class AudioPlayerEngine {
         decodeQueue.async { [weak self] in
             let gate = InFlightBufferGate(limit: 4)
             var didEmitError: String?
+            var totalFramesDecoded: Int64 = 0
+            var loggedFirstBuffer = false
 
             while !token.isCancelled {
                 guard gate.waitForSlot(isCancelled: { token.isCancelled }) else {
@@ -947,6 +1053,14 @@ public final class AudioPlayerEngine {
                     gate.releaseSlot()
                     break
                 }
+                totalFramesDecoded += Int64(buffer.frameLength)
+                if !loggedFirstBuffer {
+                    loggedFirstBuffer = true
+                    AppLogger.shared.step(
+                        "AudioEngine",
+                        "First decoded buffer: frames=\(buffer.frameLength) sr=\(Int(format.sampleRate)) ch=\(format.channelCount)"
+                    )
+                }
                 // Never call scheduleBuffer on a stopped engine — prevents ObjC NSException crashes.
                 guard !token.isCancelled, engineRunningBox.withLock({ $0 }) else {
                     gate.releaseSlot()
@@ -964,6 +1078,12 @@ public final class AudioPlayerEngine {
                     Task { @MainActor [weak self] in
                         guard let self, self.queue.currentItem?.id == itemID else { return }
                         self.playbackState = .error(errMessage)
+                    }
+                } else if totalFramesDecoded == 0 {
+                    AppLogger.shared.error("AudioEngine", "Decoder returned 0 frames without error — halting instead of auto-skipping queue.")
+                    Task { @MainActor [weak self] in
+                        guard let self, self.queue.currentItem?.id == itemID else { return }
+                        self.playbackState = .error("解碼器未輸出音訊資料 (0 frames)")
                     }
                 } else {
                     Task { @MainActor [weak self] in

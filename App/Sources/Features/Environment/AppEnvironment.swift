@@ -54,6 +54,8 @@ public final class AppEnvironment {
     private let pendingScanIDsDefaultsKey = "com.olien.player.pendingScanIDs.v1"
     private let artworkSchemaVersionKey = "com.olien.player.artworkSchemaVersion"
     private let currentArtworkSchemaVersion = 2
+    private let metadataSchemaVersionKey = "com.olien.player.metadataSchemaVersion"
+    private let currentMetadataSchemaVersion = 3
     private var pendingScanServerIDs: Set<UUID> = []
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
     private var artworkBackfillTask: Task<Void, Never>?
@@ -114,20 +116,45 @@ public final class AppEnvironment {
 
         Task { [weak self] in
             guard let self else { return }
-            await self.migrateArtworkCacheIfNeeded()
+            await self.runOneTimeMigrationsIfNeeded()
             await self.reloadServers()
             await self.autoResumeScansIfNeeded()
         }
     }
 
-    /// Wipes legacy truncated/colliding artwork thumbnails once after upgrading to v2 artwork hashing.
-    private func migrateArtworkCacheIfNeeded() async {
-        let savedVersion = UserDefaults.standard.integer(forKey: artworkSchemaVersionKey)
-        guard savedVersion < currentArtworkSchemaVersion else { return }
-        await artworkCache.purgeAllCachedArtwork()
-        ArtworkRefreshCenter.shared.refreshAll()
-        UserDefaults.standard.set(currentArtworkSchemaVersion, forKey: artworkSchemaVersionKey)
-        AppLogger.shared.info("Artwork", "Purged legacy artwork cache for v\(currentArtworkSchemaVersion) complete-image migration.")
+    /// Runs one-time cache/metadata schema migrations safely without removing user favorites or play counts.
+    private func runOneTimeMigrationsIfNeeded() async {
+        let savedArtworkVersion = UserDefaults.standard.integer(forKey: artworkSchemaVersionKey)
+        if savedArtworkVersion < currentArtworkSchemaVersion {
+            await artworkCache.purgeAllCachedArtwork()
+            ArtworkRefreshCenter.shared.refreshAll()
+            UserDefaults.standard.set(currentArtworkSchemaVersion, forKey: artworkSchemaVersionKey)
+            AppLogger.shared.info("Artwork", "Purged legacy artwork cache for v\(currentArtworkSchemaVersion) complete-image migration.")
+        }
+
+        let savedMetadataVersion = UserDefaults.standard.integer(forKey: metadataSchemaVersionKey)
+        if savedMetadataVersion < currentMetadataSchemaVersion {
+            do {
+                try await database.dbWriter.write { db in
+                    try db.execute(sql: """
+                        UPDATE tracks
+                        SET remote_etag = '__rescan_v3__', modified_at = NULL
+                        WHERE artist = 'Unknown Artist'
+                           OR LOWER(file_path) LIKE '%.m4a'
+                           OR LOWER(file_path) LIKE '%.mp4'
+                           OR LOWER(file_path) LIKE '%.alac'
+                           OR LOWER(file_path) LIKE '%.aac'
+                        """)
+                }
+                // Clear completed scan markers so autoResumeScansIfNeeded re-reads MP4 ©nam/©ART/©alb tags.
+                lastScanDates.removeAll()
+                saveLastScanDates()
+                UserDefaults.standard.set(currentMetadataSchemaVersion, forKey: metadataSchemaVersionKey)
+                AppLogger.shared.info("Metadata", "Scheduled v\(currentMetadataSchemaVersion) MP4 tag re-scan for affected tracks.")
+            } catch {
+                AppLogger.shared.error("Metadata", "v\(currentMetadataSchemaVersion) migration failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: - Server Management

@@ -235,6 +235,20 @@ final class MetadataAndLyricsTests: XCTestCase {
         XCTAssertEqual(recorded[1].length, 128)
     }
 
+    func testHeaderOnlyTagReaderMP4CopyrightAtomTags() {
+        let mp4 = Self.makeSyntheticMP4WithITunesTags(
+            title: "SEE SEA",
+            artist: "HYOLYN",
+            albumArtist: "HYOLYN",
+            album: "SET UP TIME #3"
+        )
+        let tags = HeaderOnlyTagReader.parseMP4(headerData: mp4, tailData: nil, fileSize: Int64(mp4.count), fallbackExtension: "m4a")
+        XCTAssertEqual(tags.title, "SEE SEA")
+        XCTAssertEqual(tags.artist, "HYOLYN")
+        XCTAssertEqual(tags.albumArtist, "HYOLYN")
+        XCTAssertEqual(tags.album, "SET UP TIME #3")
+    }
+
     // MARK: - ArtworkCache Tests
 
     func testArtworkCacheSidecarNFCNFDMatchingAndPriority() async throws {
@@ -402,6 +416,44 @@ final class MetadataAndLyricsTests: XCTestCase {
             UInt8((value >> 8) & 0xFF),
             UInt8(value & 0xFF)
         ]
+    }
+
+    private static func makeMP4Box(typeBytes: [UInt8], payload: Data) -> Data {
+        var box = Data()
+        box.append(contentsOf: uint32BE(UInt32(8 + payload.count)))
+        box.append(contentsOf: typeBytes)
+        box.append(payload)
+        return box
+    }
+
+    private static func makeSyntheticMP4WithITunesTags(
+        title: String,
+        artist: String,
+        albumArtist: String,
+        album: String
+    ) -> Data {
+        func textItem(typeBytes: [UInt8], value: String) -> Data {
+            var dataPayload = Data([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]) // type=UTF-8
+            dataPayload.append(Data(value.utf8))
+            let dataAtom = makeMP4Box(typeBytes: Array("data".utf8), payload: dataPayload)
+            return makeMP4Box(typeBytes: typeBytes, payload: dataAtom)
+        }
+
+        var ilstPayload = Data()
+        // ©nam, ©ART, aART, ©alb (0xA9 is the ISO-8859-1 copyright byte used by iTunes/MP4)
+        ilstPayload.append(textItem(typeBytes: [0xA9, 0x6E, 0x61, 0x6D], value: title))
+        ilstPayload.append(textItem(typeBytes: [0xA9, 0x41, 0x52, 0x54], value: artist))
+        ilstPayload.append(textItem(typeBytes: Array("aART".utf8), value: albumArtist))
+        ilstPayload.append(textItem(typeBytes: [0xA9, 0x61, 0x6C, 0x62], value: album))
+
+        let ilst = makeMP4Box(typeBytes: Array("ilst".utf8), payload: ilstPayload)
+        var metaPayload = Data([0x00, 0x00, 0x00, 0x00]) // version/flags
+        metaPayload.append(ilst)
+        let meta = makeMP4Box(typeBytes: Array("meta".utf8), payload: metaPayload)
+        let udta = makeMP4Box(typeBytes: Array("udta".utf8), payload: meta)
+        let moov = makeMP4Box(typeBytes: Array("moov".utf8), payload: udta)
+        let ftyp = makeMP4Box(typeBytes: Array("ftyp".utf8), payload: Data("M4A \0\0\0\0isom".utf8))
+        return ftyp + moov
     }
 }
 

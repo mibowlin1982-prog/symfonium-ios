@@ -590,14 +590,14 @@ public struct HeaderOnlyTagReader: Sendable {
 
     private static func looksLikeMP4(_ data: Data) -> Bool {
         guard data.count >= 8 else { return false }
-        return String(data: Data(data[4..<8]), encoding: .ascii) == "ftyp"
+        return String(data: Data(data[4..<8]), encoding: .isoLatin1) == "ftyp"
     }
 
     private static func containsMP4Moov(_ data: Data) -> Bool {
         var cursor = 0
         while cursor + 8 <= data.count {
             let size = Int(readUInt32BE(data, at: cursor))
-            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .ascii)
+            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .isoLatin1)
             if type == "moov" { return true }
             guard size >= 8 else { break }
             cursor += size
@@ -647,7 +647,7 @@ public struct HeaderOnlyTagReader: Sendable {
         var cursor = 0
         while cursor + 8 <= data.count {
             let rawSize = UInt64(readUInt32BE(data, at: cursor))
-            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .ascii)
+            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .isoLatin1)
             let atomSize: UInt64
             if rawSize == 1 {
                 guard cursor + 16 <= data.count else { break }
@@ -673,7 +673,7 @@ public struct HeaderOnlyTagReader: Sendable {
         var cursor = 0
         while cursor + 8 <= data.count {
             let rawSize = UInt64(readUInt32BE(data, at: cursor))
-            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .ascii)
+            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .isoLatin1)
             let atomSize: UInt64
             if rawSize == 1 {
                 guard cursor + 16 <= data.count else { break }
@@ -738,7 +738,7 @@ public struct HeaderOnlyTagReader: Sendable {
                                     if stblType == "stsd", stblPayload.count >= 16 {
                                         let entryStart = stblPayload.startIndex + 8
                                         if entryStart + 8 <= stblPayload.endIndex,
-                                           let format = String(data: Data(stblPayload[(entryStart + 4)..<(entryStart + 8)]), encoding: .ascii) {
+                                           let format = String(data: Data(stblPayload[(entryStart + 4)..<(entryStart + 8)]), encoding: .isoLatin1) {
                                             if format == "alac" {
                                                 meta.codec = "ALAC"
                                             } else if format == "mp4a" {
@@ -791,7 +791,9 @@ public struct HeaderOnlyTagReader: Sendable {
             }
 
             guard let valueBytes = dataValue else { return }
-            let text = String(data: Data(valueBytes), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawText = String(data: Data(valueBytes), encoding: .utf8)
+                ?? String(data: Data(valueBytes), encoding: .isoLatin1)
+            let text = rawText?.trimmingCharacters(in: .whitespacesAndNewlines)
 
             switch type {
             case "©nam": meta.title = meta.title ?? text
@@ -842,7 +844,8 @@ public struct HeaderOnlyTagReader: Sendable {
         var cursor = data.startIndex
         while cursor + 8 <= data.endIndex {
             let size = Int(readUInt32BE(data, at: cursor))
-            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .ascii) ?? ""
+            // Use ISO-8859-1 so MP4 fourCCs containing 0xA9 ('©' in ©nam/©ART/©alb/©gen/©day/©lyr) decode properly.
+            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .isoLatin1) ?? ""
             guard size >= 8 else { break }
             let expectedEnd = cursor + size
             let isComplete = expectedEnd <= data.endIndex
