@@ -442,12 +442,14 @@ private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSess
             let host = challenge.protectionSpace.host
             let port = challenge.protectionSpace.port
 
-            var presentedSHA256: String?
+            let presentedSHA256: String?
             if let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
                let leaf = chain.first {
                 let sha = PerHostTLSTrustPolicy.sha256Hex(of: leaf)
                 presentedSHA256 = sha
                 lastCertLock.withLock { $0 = sha }
+            } else {
+                presentedSHA256 = nil
             }
 
             // If user explicitly allowed self-signed certs for this host:
