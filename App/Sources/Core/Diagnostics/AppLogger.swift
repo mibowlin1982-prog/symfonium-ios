@@ -42,11 +42,10 @@ public final class AppLogger: @unchecked Sendable {
     nonisolated(unsafe) private static var crashFileDescriptor: Int32 = -1
     nonisolated(unsafe) private static var previousExceptionHandler: NSUncaughtExceptionHandler?
 
-    private static let timestampFormatterLock = OSAllocatedUnfairLock<ISO8601DateFormatter>(initialState: {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }())
+    private static func currentTimestampString() -> String {
+        let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return Date().formatted(style)
+    }
 
     public init(directory: URL? = nil) {
         let fm = FileManager.default
@@ -94,7 +93,7 @@ public final class AppLogger: @unchecked Sendable {
         synchronous: Bool = false
     ) {
         let sanitized = Self.sanitize(message)
-        let timestamp = Self.timestampFormatterLock.withLock { $0.string(from: Date()) }
+        let timestamp = Self.currentTimestampString()
         let line = "[\(timestamp)] [\(level.rawValue)] [\(category)] \(sanitized)"
 
         switch level {
@@ -225,7 +224,7 @@ public final class AppLogger: @unchecked Sendable {
 
         var headerLines: [String] = [
             "Olien Player Diagnostic Report",
-            "Generated: \(Self.timestampFormatterLock.withLock { $0.string(from: Date()) })"
+            "Generated: \(Self.currentTimestampString())"
         ]
 
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
