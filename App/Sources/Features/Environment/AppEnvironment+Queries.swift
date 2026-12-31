@@ -453,6 +453,7 @@ extension AppEnvironment {
         limit: Int?,
         arguments: [DatabaseValueConvertible] = []
     ) async -> [AlbumSummary] {
+        let statementArgs = StatementArguments(arguments)
         do {
             return try await database.dbWriter.read { db in
                 let whereSQL = whereClause.map { "WHERE \($0)" } ?? ""
@@ -489,7 +490,7 @@ extension AppEnvironment {
                     ORDER BY \(orderClause)
                     \(limitSQL)
                     """
-                let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
+                let rows = try Row.fetchAll(db, sql: sql, arguments: statementArgs)
                 return rows.compactMap { row in
                     guard let idStr: String = row["id"], let id = UUID(uuidString: idStr) else {
                         return nil

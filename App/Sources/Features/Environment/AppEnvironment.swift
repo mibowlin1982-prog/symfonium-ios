@@ -168,7 +168,7 @@ public final class AppEnvironment {
 
         do {
             try await database.dbWriter.write { db in
-                _ = try ServerProfile.deleteOne(db, id: id.uuidString)
+                _ = try ServerProfile.deleteOne(db, id: id)
                 // Clean up orphaned albums and artists that no longer have tracks.
                 try db.execute(sql: """
                     DELETE FROM albums
@@ -505,7 +505,7 @@ public final class AppEnvironment {
         }
     }
 
-    private static func makeDefaultProvider(
+    nonisolated private static func makeDefaultProvider(
         profile: ServerProfile,
         credentials: ServerCredentials?,
         keychainStore: KeychainStore,
