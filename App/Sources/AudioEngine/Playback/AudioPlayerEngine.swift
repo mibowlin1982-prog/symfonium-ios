@@ -204,52 +204,49 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 /// Thread-safe context retained for the full lifetime of an `AudioFileID` / `ExtAudioFileRef`
 /// callback session so `clientData` is never freed before `AudioFileClose`.
 private final class RemoteReadContext: @unchecked Sendable {
-    struct MutableState {
-        var headCache = Data()
-        var logCount = 0
-    }
-
     let source: BufferedRemoteInputSource
     let headCacheLimit = 128 * 1024
-    private let state = OSAllocatedUnfairLock(initialState: MutableState())
+    private let lock = NSLock()
+    private var headCache = Data()
+    private var logCount = 0
 
     init(source: BufferedRemoteInputSource) {
         self.source = source
     }
 
     func nextLogIndexIfAllowed(limit: Int = 16) -> Int? {
-        state.withLock { s in
-            guard s.logCount < limit else { return nil }
-            s.logCount += 1
-            return s.logCount
-        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard logCount < limit else { return nil }
+        logCount += 1
+        return logCount
     }
 
     func readFromHeadCache(position: Int64, length: Int, into dst: UnsafeMutablePointer<UInt8>) -> Bool {
         guard position >= 0, length > 0 else { return false }
-        return state.withLock { s in
-            let end = position + Int64(length)
-            guard end <= Int64(s.headCache.count) else { return false }
-            let startIdx = Int(position)
-            let endIdx = startIdx + length
-            s.headCache[startIdx..<endIdx].copyBytes(to: dst, count: length)
-            return true
-        }
+        lock.lock()
+        defer { lock.unlock() }
+        let end = position + Int64(length)
+        guard end <= Int64(headCache.count) else { return false }
+        let startIdx = Int(position)
+        let endIdx = startIdx + length
+        headCache[startIdx..<endIdx].copyBytes(to: dst, count: length)
+        return true
     }
 
     func appendHeadCacheIfContiguous(at position: Int64, bytes: UnsafePointer<UInt8>, count: Int) {
         guard position >= 0, count > 0 else { return }
-        state.withLock { s in
-            let currentLen = Int64(s.headCache.count)
-            guard currentLen < Int64(headCacheLimit),
-                  position <= currentLen,
-                  position + Int64(count) > currentLen else { return }
-            let skip = Int(currentLen - position)
-            let available = count - skip
-            let toCopy = min(available, headCacheLimit - s.headCache.count)
-            if toCopy > 0 {
-                s.headCache.append(bytes.advanced(by: skip), count: toCopy)
-            }
+        lock.lock()
+        defer { lock.unlock() }
+        let currentLen = Int64(headCache.count)
+        guard currentLen < Int64(headCacheLimit),
+              position <= currentLen,
+              position + Int64(count) > currentLen else { return }
+        let skip = Int(currentLen - position)
+        let available = count - skip
+        let toCopy = min(available, headCacheLimit - headCache.count)
+        if toCopy > 0 {
+            headCache.append(bytes.advanced(by: skip), count: toCopy)
         }
     }
 }
