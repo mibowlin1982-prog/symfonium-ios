@@ -290,6 +290,78 @@ final class WebDAVAndResolverTests: XCTestCase {
             XCTAssertEqual(error, .rangeNotSupported)
         }
     }
+
+    func testPropfindAbsoluteURLWithUnencodedCJK() throws {
+        let xml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:multistatus xmlns:D="DAV:">
+          <D:response>
+            <D:href>https://111.185.72.10:5006/music/周杰倫/稻香.flac</D:href>
+            <D:propstat>
+              <D:prop>
+                <D:getcontentlength>1234567</D:getcontentlength>
+                <D:resourcetype/>
+              </D:prop>
+              <D:status>HTTP/1.1 200 OK</D:status>
+            </D:propstat>
+          </D:response>
+        </D:multistatus>
+        """
+        let entries = try PropfindXMLParser().parse(
+            data: Data(xml.utf8),
+            requestPath: "/music/周杰倫",
+            excludeRequestPath: true
+        )
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.path, "/music/周杰倫/稻香.flac")
+        XCTAssertEqual(entries.first?.name, "稻香.flac")
+    }
+
+    func testWebDAVSendsBasicAuthFromStaticCredentialStore() async throws {
+        let profile = ServerProfile(
+            name: "Auth Test",
+            protocolType: .webdav,
+            primaryHost: "127.0.0.1",
+            port: 5005,
+            useTLS: false,
+            basePath: "/music",
+            username: "tester"
+        )
+        let resolver = EndpointResolver(tcpProbe: { _, _, _ in true })
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockWebDAVURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        let capturedAuth = AuthHeaderBox()
+        MockWebDAVURLProtocol.handler = { request in
+            capturedAuth.set(request.value(forHTTPHeaderField: "Authorization"))
+            let response = HTTPURLResponse(
+                url: try XCTUnwrap(request.url),
+                statusCode: 206,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Range": "bytes 0-1/10"]
+            )!
+            return (response, Data([0x01, 0x02]))
+        }
+
+        let creds = ServerCredentials(username: "tester", password: "secret")
+        let provider = WebDAVProvider(
+            profile: profile,
+            endpointResolver: resolver,
+            keychainStore: StaticCredentialStore(creds),
+            urlSession: mockSession
+        )
+        _ = try await provider.readRange(path: "/music/a.flac", offset: 0, length: 2)
+        let expected = "Basic " + Data("tester:secret".utf8).base64EncodedString()
+        XCTAssertEqual(capturedAuth.value, expected)
+    }
+}
+
+private final class AuthHeaderBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: String?
+    var value: String? { lock.withLock { storage } }
+    func set(_ v: String?) { lock.withLock { storage = v } }
 }
 
 // MARK: - Test Helpers

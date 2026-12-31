@@ -40,6 +40,7 @@ public struct ServerCapabilities: Sendable, Codable, Equatable {
     public let protocolVersion: String?
     public let resolvedHost: String?
     public let usedFallbackHost: Bool
+    public let tlsFingerprintSHA256: String?
 
     public init(
         supportsRangeRequests: Bool,
@@ -48,7 +49,8 @@ public struct ServerCapabilities: Sendable, Codable, Equatable {
         serverBanner: String? = nil,
         protocolVersion: String? = nil,
         resolvedHost: String? = nil,
-        usedFallbackHost: Bool = false
+        usedFallbackHost: Bool = false,
+        tlsFingerprintSHA256: String? = nil
     ) {
         self.supportsRangeRequests = supportsRangeRequests
         self.supportsDirectoryListing = supportsDirectoryListing
@@ -57,6 +59,7 @@ public struct ServerCapabilities: Sendable, Codable, Equatable {
         self.protocolVersion = protocolVersion
         self.resolvedHost = resolvedHost
         self.usedFallbackHost = usedFallbackHost
+        self.tlsFingerprintSHA256 = tlsFingerprintSHA256
     }
 }
 

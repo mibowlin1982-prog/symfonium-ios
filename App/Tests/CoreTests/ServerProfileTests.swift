@@ -94,4 +94,26 @@ final class ServerProfileTests: XCTestCase {
         )
         XCTAssertEqual(track.formattedQualityBadge, "FLAC • 24-bit / 96 kHz • 2840 kbps")
     }
+
+    func testServerProfileBackwardsCompatibleCodableDecode() throws {
+        let legacyJSON = """
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "Legacy NAS",
+          "protocolType": "webdav",
+          "primaryHost": "111.185.72.10",
+          "port": 5006,
+          "useTLS": true,
+          "pinSelfSignedTLS": false,
+          "basePath": "/music"
+        }
+        """
+        let decoded = try JSONDecoder().decode(ServerProfile.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.primaryHost, "111.185.72.10")
+        XCTAssertEqual(decoded.port, 5006)
+        XCTAssertFalse(decoded.allowSelfSignedForHost)
+        XCTAssertEqual(decoded.effectiveLibraryFolders.count, 1)
+        XCTAssertEqual(decoded.effectiveLibraryFolders.first?.path, "/music")
+        XCTAssertEqual(decoded.effectiveLibraryFolders.first?.kind, .music)
+    }
 }

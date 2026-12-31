@@ -12,22 +12,29 @@ public struct LyricsView: View {
     public var lyrics: ParsedLyrics?
     public var isLoading: Bool
     public var isEmbeddedOverlay: Bool
+    public var warmPalette: PlayerWarmPalette?
 
     @State private var isAutoScrollEnabled = true
-    @State private var userScrolledWorkItem: Task<Void, Never>?
+    @State private var userScrolledTask: Task<Void, Never>?
 
     public init(
         engine: AudioPlayerEngine,
         themeEngine: SymfoniumThemeEngine,
         lyrics: ParsedLyrics?,
         isLoading: Bool = false,
-        isEmbeddedOverlay: Bool = false
+        isEmbeddedOverlay: Bool = false,
+        warmPalette: PlayerWarmPalette? = nil
     ) {
         self.engine = engine
         self.themeEngine = themeEngine
         self.lyrics = lyrics
         self.isLoading = isLoading
         self.isEmbeddedOverlay = isEmbeddedOverlay
+        self.warmPalette = warmPalette
+    }
+
+    private var palette: PlayerWarmPalette {
+        warmPalette ?? PlayerWarmPalette.fromThemeEngine(themeEngine)
     }
 
     private var activeLineID: UUID? {
@@ -51,34 +58,32 @@ public struct LyricsView: View {
             } else {
                 NavigationStack {
                     ZStack {
-                        themeEngine.backgroundGradient
+                        palette.backgroundGradient
                             .ignoresSafeArea()
                         lyricsContent
                     }
-                    .navigationTitle("Lyrics")
+                    .navigationTitle("歌詞")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbarColorScheme(.dark, for: .navigationBar)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button("Done") {
+                            Button("完成") {
                                 dismiss()
                             }
-                            .foregroundStyle(themeEngine.foregroundPrimary)
+                            .foregroundStyle(palette.inkPrimary.swiftUIColor)
                         }
                         if let lyrics {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Text(sourceLabel(lyrics.source))
                                     .font(.caption2.weight(.semibold))
                                     .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(themeEngine.pillBackgroundColor)
-                                    .foregroundStyle(themeEngine.foregroundPrimary)
+                                    .padding(.vertical, 4)
+                                    .background(palette.surfacePill.swiftUIColor)
+                                    .foregroundStyle(palette.inkPrimary.swiftUIColor)
                                     .clipShape(Capsule())
                             }
                         }
                     }
                 }
-                .preferredColorScheme(.dark)
             }
         }
     }
@@ -88,10 +93,10 @@ public struct LyricsView: View {
         if isLoading {
             VStack(spacing: 12) {
                 ProgressView()
-                    .tint(themeEngine.foregroundPrimary)
-                Text("Loading lyrics...")
+                    .tint(palette.accent.swiftUIColor)
+                Text("載入歌詞中…")
                     .font(.subheadline)
-                    .foregroundStyle(themeEngine.foregroundSecondary)
+                    .foregroundStyle(palette.inkSecondary.swiftUIColor)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let lyrics, !lyrics.lines.isEmpty {
@@ -130,16 +135,16 @@ public struct LyricsView: View {
                 if lyrics.isSynced && !isAutoScrollEnabled {
                     Button {
                         isAutoScrollEnabled = true
-                        userScrolledWorkItem?.cancel()
+                        userScrolledTask?.cancel()
                     } label: {
-                        Label("Sync Lyrics", systemImage: "arrow.up.and.down.text.horizontal")
+                        Label("同步歌詞", systemImage: "arrow.up.and.down.text.horizontal")
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(.ultraThinMaterial)
-                            .foregroundStyle(themeEngine.foregroundPrimary)
+                            .background(palette.surfacePill.swiftUIColor.opacity(0.95))
+                            .foregroundStyle(palette.inkPrimary.swiftUIColor)
                             .clipShape(Capsule())
-                            .shadow(radius: 6)
+                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
                     }
                     .padding(.bottom, 16)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -147,11 +152,11 @@ public struct LyricsView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("No Lyrics Available", systemImage: "quote.bubble")
-                    .foregroundStyle(themeEngine.foregroundPrimary)
+                Label("沒有歌詞", systemImage: "quote.bubble")
+                    .foregroundStyle(palette.inkPrimary.swiftUIColor)
             } description: {
-                Text("Neither embedded lyrics nor a matching .lrc / .txt sidecar file was found.")
-                    .foregroundStyle(themeEngine.foregroundSecondary)
+                Text("找不到內嵌歌詞或同名的 .lrc / .txt 歌詞檔。")
+                    .foregroundStyle(palette.inkSecondary.swiftUIColor)
             }
         }
     }
@@ -174,8 +179,8 @@ public struct LyricsView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(
                             isActive
-                                ? themeEngine.surfaceAccentColor
-                                : themeEngine.foregroundSecondary.opacity(0.6)
+                                ? palette.accent.swiftUIColor
+                                : palette.inkSecondary.swiftUIColor.opacity(0.6)
                         )
                 }
 
@@ -183,8 +188,8 @@ public struct LyricsView: View {
                     .font(isActive ? .title3.weight(.bold) : .body.weight(.medium))
                     .foregroundStyle(
                         isActive
-                            ? themeEngine.foregroundPrimary
-                            : themeEngine.foregroundSecondary.opacity(isSynced ? 0.68 : 0.92)
+                            ? palette.inkPrimary.swiftUIColor
+                            : palette.inkSecondary.swiftUIColor.opacity(isSynced ? 0.65 : 0.90)
                     )
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,16 +201,16 @@ public struct LyricsView: View {
         .disabled(!isSynced)
         .accessibilityLabel(
             isSynced
-                ? "\(displayText), at \(PlayerTimeFormatter.formatTimestamp(line.timestamp))"
+                ? "\(displayText)，\(PlayerTimeFormatter.formatTimestamp(line.timestamp))"
                 : displayText
         )
-        .accessibilityHint(isSynced ? "Double tap to seek to this lyric" : "")
+        .accessibilityHint(isSynced ? "點兩下跳轉至此句歌詞" : "")
     }
 
     private func pauseAutoScrollTemporarily() {
         isAutoScrollEnabled = false
-        userScrolledWorkItem?.cancel()
-        userScrolledWorkItem = Task {
+        userScrolledTask?.cancel()
+        userScrolledTask = Task {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             isAutoScrollEnabled = true
@@ -214,7 +219,7 @@ public struct LyricsView: View {
 
     private func sourceLabel(_ source: LyricSource) -> String {
         switch source {
-        case .embedded: return "Embedded"
+        case .embedded: return "內嵌歌詞"
         case .lrcSidecar: return ".LRC"
         case .txtSidecar: return ".TXT"
         }

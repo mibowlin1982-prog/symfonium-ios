@@ -1,48 +1,52 @@
 import AudioEngine
 import Core
 import Indexer
+import RemoteProviders
 import SwiftUI
 import UIKit
 
-/// Configurable actions in the Now Playing bottom action row.
+/// Configurable actions in the Now Playing bottom action row (kept public for compatibility).
 public enum NowPlayingAction: String, CaseIterable, Identifiable, Codable, Sendable {
-    case queue
-    case lyrics
-    case equalizer
-    case offlineCache
+    case shuffle
     case favorite
+    case lyrics
     case sleepTimer
+    case equalizer
+    case repeatMode
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .queue: return "Queue"
-        case .lyrics: return "Lyrics"
-        case .equalizer: return "EQ / DSP"
-        case .offlineCache: return "Offline"
-        case .favorite: return "Favorite"
-        case .sleepTimer: return "Sleep Timer"
+        case .shuffle: return "隨機播放"
+        case .favorite: return "最愛"
+        case .lyrics: return "歌詞"
+        case .sleepTimer: return "睡眠計時"
+        case .equalizer: return "等化器"
+        case .repeatMode: return "重複"
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .queue: return "list.bullet"
-        case .lyrics: return "quote.bubble"
-        case .equalizer: return "slider.vertical.3"
-        case .offlineCache: return "arrow.down.circle"
+        case .shuffle: return "shuffle"
         case .favorite: return "heart"
-        case .sleepTimer: return "moon.zzz"
+        case .lyrics: return "text.bubble"
+        case .sleepTimer: return "moon"
+        case .equalizer: return "sparkles"
+        case .repeatMode: return "repeat"
         }
     }
 }
 
-/// Full-screen Symfonium-inspired Now Playing screen with adaptive artwork gradients,
-/// audio quality pill, live buffer/NAS waking indicator, swipe-to-skip artwork,
-/// tap-to-toggle synced lyrics overlay, AirPlay/Cast output, and configurable action row.
+/// Full-screen Symfonium-inspired Now Playing screen with warm artwork-derived gradient,
+/// queue pill, full-width rounded artwork (tap to flip to lyrics, swipe to skip),
+/// draggable seek bar with buffered portion, three-slot time + playback speed row,
+/// centered metadata + subtle quality pill + NAS waking badge, circular play/pause + prev/next,
+/// and 6-icon bottom row (shuffle, heart, lyrics, sleep timer, DSP/EQ sparkles, repeat).
 public struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppEnvironment.self) private var env: AppEnvironment?
 
     @Bindable public var engine: AudioPlayerEngine
     public var themeEngine: SymfoniumThemeEngine
@@ -63,19 +67,19 @@ public struct NowPlayingView: View {
     @State private var isShowingQueueSheet = false
     @State private var isShowingLyricsSheet = false
     @State private var isShowingEQSheet = false
-    @State private var isShowingActionConfigSheet = false
+    @State private var isShowingSleepTimerSheet = false
 
     @State private var artworkDragOffset: CGFloat = 0
     @State private var isScrubbing = false
     @State private var scrubTime: TimeInterval = 0
     @State private var highResArtwork: UIImage?
+    @State private var warmPalette: PlayerWarmPalette = .default
+    @State private var optimisticFavorite: Bool?
+    @State private var sleepTimer = SleepTimerController()
+    @State private var resolvedLyrics: ParsedLyrics?
+    @State private var isResolvingLyrics = false
 
-    @State private var sleepTimerRemaining: TimeInterval?
-    @State private var sleepTimerTask: Task<Void, Never>?
-    @State private var sleepAfterCurrentTrack = false
-
-    @AppStorage("symfonium.nowplaying.enabledActions.v1")
-    private var enabledActionsStorage: String = NowPlayingAction.allCases.map(\.rawValue).joined(separator: ",")
+    private static let speedSteps: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     public init(
         engine: AudioPlayerEngine,
@@ -109,15 +113,20 @@ public struct NowPlayingView: View {
         self.onTapCast = onTapCast
     }
 
-    private var enabledActions: [NowPlayingAction] {
-        let parsed = enabledActionsStorage
-            .split(separator: ",")
-            .compactMap { NowPlayingAction(rawValue: String($0)) }
-        return parsed.isEmpty ? NowPlayingAction.allCases : parsed
-    }
-
     private var displayedElapsed: TimeInterval {
         isScrubbing ? scrubTime : engine.elapsedTime
+    }
+
+    private var effectiveBufferProgress: Double {
+        min(max(max(bufferProgress, engine.bufferProgress), 0), 1)
+    }
+
+    private var effectiveLyrics: ParsedLyrics? {
+        lyrics ?? resolvedLyrics
+    }
+
+    private var effectiveLoadingLyrics: Bool {
+        isLoadingLyrics || isResolvingLyrics
     }
 
     private var isPlayingOrBuffering: Bool {
@@ -128,136 +137,181 @@ public struct NowPlayingView: View {
         isWakingNAS || engine.playbackState == .loading
     }
 
+    private func isFavorite(for track: Track) -> Bool {
+        optimisticFavorite ?? track.isFavorite
+    }
+
     public var body: some View {
-        ZStack {
-            themeEngine.backgroundGradient
-                .ignoresSafeArea()
+        GeometryReader { geometry in
+            let safeWidth = geometry.size.width
+            let safeHeight = geometry.size.height
+            let isCompactHeight = safeHeight < 700
+            let horizontalMargin: CGFloat = 16
+            let maxArtByWidth = max(180, safeWidth - (horizontalMargin * 2))
+            let maxArtByHeight = max(180, safeHeight * (isCompactHeight ? 0.38 : 0.45))
+            let artworkSize = min(maxArtByWidth, maxArtByHeight)
+            let playButtonSize: CGFloat = isCompactHeight ? 68 : 78
+            let sectionSpacing: CGFloat = isCompactHeight ? 12 : 18
 
-            VStack(spacing: 18) {
-                topBar
+            ZStack {
+                warmPalette.backgroundGradient
+                    .ignoresSafeArea()
 
-                if let track = engine.currentTrack {
-                    centerArtworkOrLyrics(for: track)
-                    metadataAndQualitySection(for: track)
-                    seekBarSection
-                    transportControls
-                    bottomActionRow(for: track)
-                } else {
-                    Spacer()
-                    ContentUnavailableView(
-                        "Nothing Playing",
-                        systemImage: "music.note",
-                        description: Text("Choose a track from your library to start playback.")
-                    )
-                    .foregroundStyle(themeEngine.foregroundPrimary)
-                    Spacer()
+                VStack(spacing: sectionSpacing) {
+                    topBar
+
+                    if let track = engine.currentTrack {
+                        Spacer(minLength: 0)
+
+                        artworkOrLyricsFlipCard(for: track, size: artworkSize)
+
+                        Spacer(minLength: 0)
+
+                        seekBarSection
+
+                        metadataSection(for: track, isCompact: isCompactHeight)
+
+                        Spacer(minLength: 0)
+
+                        transportControls(playSize: playButtonSize)
+
+                        bottomIconRow(for: track)
+                            .padding(.top, isCompactHeight ? 2 : 8)
+                    } else {
+                        Spacer()
+                        ContentUnavailableView {
+                            Label("目前沒有播放內容", systemImage: "music.note")
+                                .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                        } description: {
+                            Text("請從媒體庫選擇歌曲或專輯開始播放。")
+                                .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
+                        }
+                        Spacer()
+                    }
                 }
+                .padding(.horizontal, horizontalMargin)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 16)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
         .task(id: engine.currentTrack?.id) {
-            await loadHighResArtworkAndTheme()
+            optimisticFavorite = nil
+            await loadArtworkAndPalette()
+            await loadLyricsIfNeeded()
         }
         .onChange(of: engine.currentTrack?.id) { oldID, newID in
-            if sleepAfterCurrentTrack, oldID != nil, oldID != newID {
-                sleepAfterCurrentTrack = false
-                sleepTimerRemaining = nil
-                engine.pause()
-            }
+            sleepTimer.handleTrackDidChange(oldID: oldID, newID: newID, engine: engine)
         }
         .sheet(isPresented: $isShowingQueueSheet) {
             QueueSheet(
                 engine: engine,
                 themeEngine: themeEngine,
-                artworkURLProvider: artworkURLProvider
+                artworkURLProvider: artworkURLProvider,
+                warmPalette: warmPalette
             )
         }
         .sheet(isPresented: $isShowingLyricsSheet) {
             LyricsView(
                 engine: engine,
                 themeEngine: themeEngine,
-                lyrics: lyrics,
-                isLoading: isLoadingLyrics,
-                isEmbeddedOverlay: false
+                lyrics: effectiveLyrics,
+                isLoading: effectiveLoadingLyrics,
+                isEmbeddedOverlay: false,
+                warmPalette: warmPalette
             )
         }
         .sheet(isPresented: $isShowingEQSheet) {
-            EQSheet(engine: engine, themeEngine: themeEngine)
+            EQSheet(
+                engine: engine,
+                themeEngine: themeEngine,
+                warmPalette: warmPalette
+            )
         }
-        .sheet(isPresented: $isShowingActionConfigSheet) {
-            actionConfigurationSheet
+        .sheet(isPresented: $isShowingSleepTimerSheet) {
+            SleepTimerSheet(
+                controller: sleepTimer,
+                engine: engine,
+                palette: warmPalette
+            )
         }
     }
 
     // MARK: - Top Bar
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(themeEngine.foregroundPrimary)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                    .frame(width: 38, height: 38)
+                    .background(warmPalette.surfacePill.swiftUIColor)
+                    .clipShape(Circle())
             }
-            .accessibilityLabel("Dismiss Now Playing")
+            .accessibilityLabel("關閉正在播放")
 
-            Spacer()
-
-            VStack(spacing: 2) {
-                Text(queueContextLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(themeEngine.foregroundSecondary)
-                    .textCase(.uppercase)
-                    .lineLimit(1)
-
-                if let album = engine.currentTrack?.albumTitle, !album.isEmpty {
-                    Text(album)
-                        .font(.caption2)
-                        .foregroundStyle(themeEngine.foregroundSecondary.opacity(0.85))
+            Button {
+                isShowingQueueSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(queuePillText)
+                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
+                .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .background(warmPalette.surfacePill.swiftUIColor)
+                .clipShape(Capsule())
             }
+            .accessibilityLabel("開啟播放佇列：\(queuePillText)")
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            HStack(spacing: 8) {
-                AirPlayRoutePickerView(tintColor: UIColor(themeEngine.foregroundPrimary))
-                    .frame(width: 32, height: 32)
-                    .accessibilityLabel("AirPlay Output")
-
+            if let onTapCast {
                 Button {
-                    onTapCast?()
+                    onTapCast()
                 } label: {
                     Image(systemName: engine.isCastActive ? "tv.badge.wifi.fill" : "tv.badge.wifi")
-                        .font(.body.weight(.semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(
                             engine.isCastActive
-                                ? themeEngine.surfaceAccentColor
-                                : themeEngine.foregroundPrimary
+                                ? warmPalette.accent.swiftUIColor
+                                : warmPalette.inkPrimary.swiftUIColor
                         )
-                        .frame(width: 32, height: 32)
+                        .frame(width: 38, height: 38)
+                        .background(warmPalette.surfacePill.swiftUIColor)
+                        .clipShape(Circle())
                 }
-                .accessibilityLabel("Chromecast Output")
-
-                overflowMenu
+                .accessibilityLabel("Chromecast 投放")
             }
+
+            AirPlayRoutePickerView(
+                tintColor: UIColor(warmPalette.inkPrimary.swiftUIColor),
+                activeTintColor: UIColor(warmPalette.accent.swiftUIColor)
+            )
+            .frame(width: 38, height: 38)
+            .background(warmPalette.surfacePill.swiftUIColor)
+            .clipShape(Circle())
+            .accessibilityLabel("AirPlay 音訊輸出")
+
+            overflowMenu
         }
     }
 
-    private var queueContextLabel: String {
-        if engine.isCastActive {
-            return "Casting"
+    private var queuePillText: String {
+        let count = engine.queue.count
+        guard count > 0, let index = engine.queue.currentIndex else {
+            return "正在播放"
         }
-        if engine.queue.isShuffled {
-            return "Shuffled Queue"
-        }
-        return "Playing from Queue"
+        return "正在播放 \(index + 1) / \(count)"
     }
 
     private var overflowMenu: some View {
@@ -267,105 +321,158 @@ public struct NowPlayingView: View {
                     Button {
                         onSelectAlbum(track)
                     } label: {
-                        Label("Go to Album", systemImage: "square.stack")
+                        Label("前往專輯", systemImage: "square.stack")
                     }
                 }
                 if let onSelectArtist {
                     Button {
                         onSelectArtist(track)
                     } label: {
-                        Label("Go to Artist", systemImage: "music.mic")
+                        Label("前往演出者", systemImage: "music.mic")
                     }
                 }
                 Button {
-                    onToggleFavorite?(track)
+                    handleToggleFavorite(for: track)
                 } label: {
+                    let fav = isFavorite(for: track)
                     Label(
-                        track.isFavorite ? "Remove from Favorites" : "Add to Favorites",
-                        systemImage: track.isFavorite ? "heart.slash" : "heart"
+                        fav ? "取消最愛" : "加入最愛",
+                        systemImage: fav ? "heart.slash" : "heart"
                     )
                 }
-                Button {
-                    onToggleOfflineCache?(track)
-                } label: {
-                    Label(
-                        track.isOfflineAvailable ? "Remove Offline Cache" : "Cache Offline",
-                        systemImage: track.isOfflineAvailable ? "trash" : "arrow.down.circle"
-                    )
+                if let onToggleOfflineCache {
+                    Button {
+                        onToggleOfflineCache(track)
+                    } label: {
+                        Label(
+                            track.isOfflineAvailable ? "移除離線快取" : "快取供離線播放",
+                            systemImage: track.isOfflineAvailable ? "trash" : "arrow.down.circle"
+                        )
+                    }
                 }
             }
 
             Divider()
 
             Button {
-                isShowingActionConfigSheet = true
+                isShowingQueueSheet = true
             } label: {
-                Label("Customize Action Row", systemImage: "slider.horizontal.3")
+                Label("檢視播放佇列", systemImage: "list.bullet")
+            }
+            Button {
+                isShowingLyricsSheet = true
+            } label: {
+                Label("全螢幕歌詞", systemImage: "text.bubble")
+            }
+            Button {
+                isShowingSleepTimerSheet = true
+            } label: {
+                Label("睡眠計時器", systemImage: "moon")
+            }
+            Button {
+                isShowingEQSheet = true
+            } label: {
+                Label("等化器與 DSP", systemImage: "sparkles")
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.title3)
-                .foregroundStyle(themeEngine.foregroundPrimary)
-                .frame(width: 32, height: 32)
+            Image(systemName: "ellipsis")
+                .rotationEffect(.degrees(90))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                .frame(width: 38, height: 38)
+                .background(warmPalette.surfacePill.swiftUIColor)
+                .clipShape(Circle())
         }
-        .accessibilityLabel("More Options")
+        .accessibilityLabel("更多選項")
     }
 
-    // MARK: - Center Album Art / Lyrics Overlay
+    // MARK: - Artwork / Lyrics Flip Card
 
-    @ViewBuilder
-    private func centerArtworkOrLyrics(for track: Track) -> some View {
+    private func artworkOrLyricsFlipCard(for track: Track, size: CGFloat) -> some View {
         ZStack {
-            if isShowingLyricsOverlay {
+            // Front: Square Rounded Artwork
+            Group {
+                if let highResArtwork {
+                    Image(uiImage: highResArtwork)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    PlayerArtworkThumbnail(
+                        track: track,
+                        artworkURL: artworkURLProvider?(track),
+                        size: size,
+                        cornerRadius: 20
+                    )
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: warmPalette.accent.swiftUIColor.opacity(0.22), radius: 18, x: 0, y: 10)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .onTapGesture {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                    isShowingLyricsOverlay = true
+                }
+            }
+            .opacity(isShowingLyricsOverlay ? 0 : 1)
+            .allowsHitTesting(!isShowingLyricsOverlay)
+            .rotation3DEffect(
+                .degrees(isShowingLyricsOverlay ? 180 : 0),
+                axis: (x: 0, y: 1, z: 0),
+                perspective: 0.6
+            )
+
+            // Back: Embedded Synced Lyrics
+            ZStack(alignment: .topTrailing) {
                 LyricsView(
                     engine: engine,
                     themeEngine: themeEngine,
-                    lyrics: lyrics,
-                    isLoading: isLoadingLyrics,
-                    isEmbeddedOverlay: true
+                    lyrics: effectiveLyrics,
+                    isLoading: effectiveLoadingLyrics,
+                    isEmbeddedOverlay: true,
+                    warmPalette: warmPalette
                 )
-                .background(Color.black.opacity(0.35))
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                )
-                .transition(.opacity)
-            } else {
-                Group {
-                    if let highResArtwork {
-                        Image(uiImage: highResArtwork)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        PlayerArtworkThumbnail(
-                            track: track,
-                            artworkURL: artworkURLProvider?(track),
-                            size: 320,
-                            cornerRadius: 20
-                        )
+
+                Button {
+                    withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                        isShowingLyricsOverlay = false
                     }
+                } label: {
+                    Label("封面", systemImage: "photo")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(warmPalette.backgroundTop.swiftUIColor.opacity(0.9))
+                        .clipShape(Capsule())
+                        .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
                 }
-                .aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .shadow(color: .black.opacity(0.45), radius: 24, x: 0, y: 14)
-                .offset(x: artworkDragOffset)
-                .transition(.opacity)
+                .buttonStyle(.plain)
+                .padding(12)
+                .accessibilityLabel("翻回專輯封面")
             }
+            .frame(width: size, height: size)
+            .background(warmPalette.surfacePill.swiftUIColor.opacity(0.94))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(warmPalette.accent.swiftUIColor.opacity(0.18), lineWidth: 1)
+            )
+            .opacity(isShowingLyricsOverlay ? 1 : 0)
+            .allowsHitTesting(isShowingLyricsOverlay)
+            .rotation3DEffect(
+                .degrees(isShowingLyricsOverlay ? 0 : -180),
+                axis: (x: 0, y: 1, z: 0),
+                perspective: 0.6
+            )
         }
-        .frame(maxWidth: 360, maxHeight: 360)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                isShowingLyricsOverlay.toggle()
-            }
-        }
+        .offset(x: isShowingLyricsOverlay ? 0 : artworkDragOffset)
         .gesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { value in
                     guard !isShowingLyricsOverlay else { return }
                     if abs(value.translation.width) > abs(value.translation.height) {
-                        artworkDragOffset = value.translation.width * 0.4
+                        artworkDragOffset = value.translation.width * 0.35
                     }
                 }
                 .onEnded { value in
@@ -381,114 +488,45 @@ public struct NowPlayingView: View {
                     }
                 }
         )
-        .accessibilityHint("Tap to toggle synced lyrics overlay. Swipe left or right to skip tracks.")
+        .accessibilityHint("點按翻轉檢視歌詞，左右滑動切換曲目。")
     }
 
-    // MARK: - Metadata & Audio Quality Pill
-
-    @ViewBuilder
-    private func metadataAndQualitySection(for track: Track) -> some View {
-        VStack(spacing: 8) {
-            Text(TrackDisplayHelper.displayTitle(for: track))
-                .font(.title2.weight(.bold))
-                .foregroundStyle(themeEngine.foregroundPrimary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-
-            HStack(spacing: 6) {
-                Text(TrackDisplayHelper.displayArtist(for: track))
-                if let album = track.albumTitle, !album.isEmpty {
-                    Text("•")
-                    Text(album)
-                }
-            }
-            .font(.subheadline)
-            .foregroundStyle(themeEngine.foregroundSecondary)
-            .lineLimit(1)
-
-            // Audio Quality / Cast Pill
-            HStack(spacing: 6) {
-                if engine.isCastActive, let castDeviceName, !castDeviceName.isEmpty {
-                    Image(systemName: "tv.badge.wifi.fill")
-                        .font(.caption2)
-                    Text("Casting to \(castDeviceName)")
-                } else {
-                    Image(systemName: "hifispeaker.fill")
-                        .font(.caption2)
-                    Text(qualityPillText(for: track))
-                }
-            }
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(themeEngine.pillBackgroundColor)
-            .foregroundStyle(themeEngine.foregroundPrimary)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(themeEngine.surfaceAccentColor.opacity(0.35), lineWidth: 0.5)
-            )
-        }
-        .padding(.top, 4)
-    }
-
-    private func qualityPillText(for track: Track) -> String {
-        if let sourceProtocolLabel, !sourceProtocolLabel.isEmpty {
-            return "\(track.formattedQualityBadge) • \(sourceProtocolLabel)"
-        }
-        return track.formattedQualityBadge
-    }
-
-    // MARK: - Seek Bar & Buffer / NAS Waking Indicator
+    // MARK: - Seek Bar & Three-Slot Time / Speed Row
 
     private var seekBarSection: some View {
-        VStack(spacing: 8) {
-            if showWakingNASBadge {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(themeEngine.surfaceAccentColor)
-                    Text("Waking NAS...")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(themeEngine.foregroundPrimary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Color.white.opacity(0.12))
-                .clipShape(Capsule())
-                .transition(.opacity)
-            }
-
+        VStack(spacing: 10) {
             GeometryReader { geometry in
                 let width = max(geometry.size.width, 1)
                 let duration = max(engine.duration, 0.001)
                 let playedRatio = min(max(displayedElapsed / duration, 0), 1)
-                let bufferedRatio = min(max(bufferProgress, playedRatio), 1)
+                let bufferedRatio = min(max(effectiveBufferProgress, playedRatio), 1)
+                let thumbWidth: CGFloat = isScrubbing ? 6 : 4
+                let thumbHeight: CGFloat = isScrubbing ? 24 : 20
 
                 ZStack(alignment: .leading) {
-                    // Track background
+                    // Unplayed track
                     Capsule()
-                        .fill(Color.white.opacity(0.18))
-                        .frame(height: 5)
+                        .fill(warmPalette.accentMuted.swiftUIColor)
+                        .frame(height: 6)
 
-                    // Live buffer progress
+                    // Buffered track
                     Capsule()
-                        .fill(Color.white.opacity(0.34))
-                        .frame(width: width * bufferedRatio, height: 5)
+                        .fill(warmPalette.accentBuffered.swiftUIColor)
+                        .frame(width: width * bufferedRatio, height: 6)
 
-                    // Played progress
+                    // Played track
                     Capsule()
-                        .fill(themeEngine.surfaceAccentColor)
-                        .frame(width: width * playedRatio, height: 5)
+                        .fill(warmPalette.accent.swiftUIColor)
+                        .frame(width: max(4, width * playedRatio), height: 6)
 
-                    // Scrub thumb
-                    Circle()
-                        .fill(themeEngine.foregroundPrimary)
-                        .frame(width: isScrubbing ? 16 : 12, height: isScrubbing ? 16 : 12)
-                        .shadow(radius: 3)
-                        .offset(x: min(max(width * playedRatio - 6, 0), width - 12))
+                    // Vertical pill thumb (Symfonium style)
+                    Capsule()
+                        .fill(warmPalette.accent.swiftUIColor)
+                        .frame(width: thumbWidth, height: thumbHeight)
+                        .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                        .offset(x: min(max(width * playedRatio - (thumbWidth / 2), 0), width - thumbWidth))
                 }
-                .frame(height: 24)
+                .frame(height: 26)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -501,292 +539,388 @@ public struct NowPlayingView: View {
                             let ratio = min(max(value.location.x / width, 0), 1)
                             let target = ratio * engine.duration
                             isScrubbing = false
-                            Task {
-                                await engine.seek(to: target)
-                            }
+                            Task { await engine.seek(to: target) }
                         }
                 )
             }
-            .frame(height: 24)
+            .frame(height: 26)
             .accessibilityElement()
-            .accessibilityLabel("Playback Position")
-            .accessibilityValue("\(PlayerTimeFormatter.formatTimestamp(displayedElapsed)) of \(PlayerTimeFormatter.formatTimestamp(engine.duration))")
+            .accessibilityLabel("播放進度")
+            .accessibilityValue("\(PlayerTimeFormatter.formatTimestamp(displayedElapsed)) / \(PlayerTimeFormatter.formatTimestamp(engine.duration))")
 
+            // Three-slot row: elapsed | tappable playback speed pill | total
             HStack {
                 Text(PlayerTimeFormatter.formatTimestamp(displayedElapsed))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(warmPalette.surfacePill.swiftUIColor)
+                    .clipShape(Capsule())
+
                 Spacer()
-                Text(PlayerTimeFormatter.formatRemaining(displayedElapsed, duration: engine.duration))
+
+                Button {
+                    cyclePlaybackSpeed()
+                } label: {
+                    Text("播放速度：\(formattedSpeed(engine.playbackRate))")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(warmPalette.surfacePill.swiftUIColor)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切換播放速度，目前 \(formattedSpeed(engine.playbackRate))")
+
+                Spacer()
+
+                Text(PlayerTimeFormatter.formatTimestamp(engine.duration))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(warmPalette.surfacePill.swiftUIColor)
+                    .clipShape(Capsule())
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(themeEngine.foregroundSecondary)
         }
+    }
+
+    // MARK: - Title / Album / Artist / Quality Pill
+
+    private func metadataSection(for track: Track, isCompact: Bool) -> some View {
+        VStack(spacing: isCompact ? 5 : 8) {
+            Text(TrackDisplayHelper.displayTitle(for: track))
+                .font(.system(size: isCompact ? 21 : 25, weight: .bold))
+                .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+
+            if let album = TrackDisplayHelper.displayAlbum(for: track) {
+                Text(album)
+                    .font(.system(size: isCompact ? 15 : 17, weight: .regular))
+                    .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+            }
+
+            Button {
+                onSelectArtist?(track)
+            } label: {
+                Text(TrackDisplayHelper.displayArtist(for: track))
+                    .font(.system(size: isCompact ? 14 : 16, weight: .medium))
+                    .foregroundStyle(warmPalette.inkPrimary.swiftUIColor.opacity(0.86))
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .disabled(onSelectArtist == nil)
+
+            HStack(spacing: 8) {
+                // Subtle audio quality / cast pill
+                HStack(spacing: 5) {
+                    if engine.isCastActive, let castDeviceName, !castDeviceName.isEmpty {
+                        Image(systemName: "tv.badge.wifi.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("投放至 \(castDeviceName)")
+                    } else {
+                        Text(qualityPillText(for: track))
+                    }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(warmPalette.surfacePill.swiftUIColor.opacity(0.85))
+                .clipShape(Capsule())
+
+                if showWakingNASBadge {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(warmPalette.accent.swiftUIColor)
+                        Text("喚醒 NAS…")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(warmPalette.accent.swiftUIColor)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(warmPalette.surfacePill.swiftUIColor)
+                    .clipShape(Capsule())
+                    .transition(.opacity)
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func qualityPillText(for track: Track) -> String {
+        if let sourceProtocolLabel, !sourceProtocolLabel.isEmpty {
+            return "\(track.formattedQualityBadge) • \(sourceProtocolLabel)"
+        }
+        return track.formattedQualityBadge
     }
 
     // MARK: - Transport Controls
 
-    private var transportControls: some View {
-        HStack(spacing: 28) {
-            Button {
-                engine.queue.toggleShuffle()
-            } label: {
-                Image(systemName: "shuffle")
-                    .font(.title3)
-                    .foregroundStyle(
-                        engine.queue.isShuffled
-                            ? themeEngine.surfaceAccentColor
-                            : themeEngine.foregroundSecondary
-                    )
-                    .frame(width: 36, height: 36)
-            }
-            .accessibilityLabel(engine.queue.isShuffled ? "Shuffle On" : "Shuffle Off")
+    private func transportControls(playSize: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            Spacer()
 
             Button {
                 Task { await engine.skipToPrevious() }
             } label: {
-                Image(systemName: "backward.fill")
-                    .font(.title)
-                    .foregroundStyle(themeEngine.foregroundPrimary)
-                    .frame(width: 44, height: 44)
+                Image(systemName: "backward.end")
+                    .font(.system(size: 28, weight: .regular))
+                    .foregroundStyle(warmPalette.accent.swiftUIColor)
+                    .frame(width: 56, height: 56)
+                    .contentShape(Circle())
             }
-            .accessibilityLabel("Previous Track")
+            .buttonStyle(.plain)
+            .accessibilityLabel("上一首")
+
+            Spacer()
 
             Button {
                 engine.togglePlayPause()
             } label: {
                 ZStack {
                     Circle()
-                        .fill(themeEngine.foregroundPrimary)
-                        .frame(width: 68, height: 68)
-                    Image(systemName: isPlayingOrBuffering ? "pause.fill" : "play.fill")
-                        .font(.title.weight(.bold))
-                        .foregroundStyle(themeEngine.primaryColor)
+                        .fill(warmPalette.accent.swiftUIColor)
+                        .frame(width: playSize, height: playSize)
+                        .shadow(color: warmPalette.accent.swiftUIColor.opacity(0.28), radius: 12, y: 6)
+
+                    Image(systemName: isPlayingOrBuffering ? "pause" : "play")
+                        .font(.system(size: playSize * 0.36, weight: .semibold))
+                        .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
                         .offset(x: isPlayingOrBuffering ? 0 : 2)
                 }
             }
-            .accessibilityLabel(isPlayingOrBuffering ? "Pause" : "Play")
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlayingOrBuffering ? "暫停" : "播放")
+
+            Spacer()
 
             Button {
                 Task { await engine.skipToNext() }
             } label: {
-                Image(systemName: "forward.fill")
-                    .font(.title)
-                    .foregroundStyle(themeEngine.foregroundPrimary)
-                    .frame(width: 44, height: 44)
+                Image(systemName: "forward.end")
+                    .font(.system(size: 28, weight: .regular))
+                    .foregroundStyle(warmPalette.accent.swiftUIColor)
+                    .frame(width: 56, height: 56)
+                    .contentShape(Circle())
             }
-            .accessibilityLabel("Next Track")
+            .buttonStyle(.plain)
+            .accessibilityLabel("下一首")
 
-            Button {
-                engine.queue.cycleRepeatMode()
-            } label: {
-                Image(systemName: engine.queue.repeatMode == .one ? "repeat.1" : "repeat")
-                    .font(.title3)
-                    .foregroundStyle(
-                        engine.queue.repeatMode != .off
-                            ? themeEngine.surfaceAccentColor
-                            : themeEngine.foregroundSecondary
-                    )
-                    .frame(width: 36, height: 36)
-            }
-            .accessibilityLabel("Repeat Mode: \(engine.queue.repeatMode.rawValue)")
+            Spacer()
         }
     }
 
-    // MARK: - Configurable Bottom Action Row
+    // MARK: - Bottom 6-Icon Row
 
-    @ViewBuilder
-    private func bottomActionRow(for track: Track) -> some View {
+    private func bottomIconRow(for track: Track) -> some View {
         HStack(spacing: 0) {
-            ForEach(enabledActions) { action in
-                actionButton(for: action, track: track)
-                    .frame(maxWidth: .infinity)
-            }
-        }
-        .padding(.vertical, 6)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    @ViewBuilder
-    private func actionButton(for action: NowPlayingAction, track: Track) -> some View {
-        switch action {
-        case .queue:
+            // 1. Shuffle
             Button {
-                isShowingQueueSheet = true
+                engine.queue.toggleShuffle()
             } label: {
-                actionLabel(icon: action.systemImage, title: action.title, isActive: false)
+                bottomIconLabel(
+                    systemName: "shuffle",
+                    isActive: engine.queue.isShuffled,
+                    badge: nil
+                )
             }
+            .accessibilityLabel(engine.queue.isShuffled ? "關閉隨機播放" : "開啟隨機播放")
 
-        case .lyrics:
+            // 2. Favorite Heart
+            Button {
+                handleToggleFavorite(for: track)
+            } label: {
+                let fav = isFavorite(for: track)
+                bottomIconLabel(
+                    systemName: fav ? "heart.fill" : "heart",
+                    isActive: fav,
+                    badge: nil
+                )
+            }
+            .accessibilityLabel(isFavorite(for: track) ? "取消最愛" : "加入最愛")
+
+            // 3. Lyrics
             Button {
                 isShowingLyricsSheet = true
             } label: {
-                actionLabel(icon: action.systemImage, title: action.title, isActive: isShowingLyricsOverlay)
+                bottomIconLabel(
+                    systemName: isShowingLyricsOverlay ? "text.bubble.fill" : "text.bubble",
+                    isActive: isShowingLyricsOverlay,
+                    badge: nil
+                )
             }
+            .accessibilityLabel("開啟歌詞")
 
-        case .equalizer:
+            // 4. Sleep Timer
+            Button {
+                isShowingSleepTimerSheet = true
+            } label: {
+                bottomIconLabel(
+                    systemName: sleepTimer.isActive ? "moon.fill" : "moon",
+                    isActive: sleepTimer.isActive,
+                    badge: sleepTimer.badgeText
+                )
+            }
+            .accessibilityLabel("睡眠計時器")
+
+            // 5. DSP / EQ Sparkles
             Button {
                 isShowingEQSheet = true
             } label: {
-                actionLabel(
-                    icon: action.systemImage,
-                    title: action.title,
-                    isActive: engine.equalizer.isEnabled || engine.replayGainConfig.mode != .off
+                bottomIconLabel(
+                    systemName: "sparkles",
+                    isActive: engine.equalizer.isEnabled || engine.replayGainConfig.mode != .off,
+                    badge: nil
                 )
             }
+            .accessibilityLabel("等化器與 DSP")
 
-        case .offlineCache:
+            // 6. Repeat (off / all / one)
             Button {
-                onToggleOfflineCache?(track)
+                engine.queue.cycleRepeatMode()
             } label: {
-                actionLabel(
-                    icon: track.isOfflineAvailable ? "arrow.down.circle.fill" : action.systemImage,
-                    title: track.isOfflineAvailable ? "Cached" : action.title,
-                    isActive: track.isOfflineAvailable
-                )
+                let repeatMode = engine.queue.repeatMode
+                let icon = repeatMode == .one ? "repeat.1" : "repeat"
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(
+                        repeatMode != .off
+                            ? warmPalette.surfacePill.swiftUIColor
+                            : warmPalette.inkPrimary.swiftUIColor
+                    )
+                    .frame(width: 34, height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(repeatMode != .off ? warmPalette.inkPrimary.swiftUIColor : Color.clear)
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-
-        case .favorite:
-            Button {
-                onToggleFavorite?(track)
-            } label: {
-                actionLabel(
-                    icon: track.isFavorite ? "heart.fill" : action.systemImage,
-                    title: action.title,
-                    isActive: track.isFavorite
-                )
-            }
-
-        case .sleepTimer:
-            Menu {
-                Button("15 Minutes") { startSleepTimer(minutes: 15) }
-                Button("30 Minutes") { startSleepTimer(minutes: 30) }
-                Button("45 Minutes") { startSleepTimer(minutes: 45) }
-                Button("60 Minutes") { startSleepTimer(minutes: 60) }
-                Button("End of Current Track") {
-                    cancelSleepTimer()
-                    sleepAfterCurrentTrack = true
-                    sleepTimerRemaining = max(1, engine.duration - engine.elapsedTime)
-                }
-                if sleepTimerRemaining != nil || sleepAfterCurrentTrack {
-                    Divider()
-                    Button("Cancel Sleep Timer", role: .destructive) {
-                        cancelSleepTimer()
-                    }
-                }
-            } label: {
-                let timerTitle = sleepTimerRemaining.map { PlayerTimeFormatter.formatTimestamp($0) } ?? action.title
-                actionLabel(
-                    icon: action.systemImage,
-                    title: timerTitle,
-                    isActive: sleepTimerRemaining != nil || sleepAfterCurrentTrack
-                )
-            }
+            .accessibilityLabel("重複模式：\(engine.queue.repeatMode.rawValue)")
         }
+        .buttonStyle(.plain)
     }
 
-    private func actionLabel(icon: String, title: String, isActive: Bool) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.body)
-            Text(title)
-                .font(.caption2)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+    private func bottomIconLabel(systemName: String, isActive: Bool, badge: String?) -> some View {
+        VStack(spacing: 2) {
+            Image(systemName: systemName)
+                .font(.system(size: 20, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(
+                    isActive
+                        ? warmPalette.inkPrimary.swiftUIColor
+                        : warmPalette.inkPrimary.swiftUIColor.opacity(0.86)
+                )
+            if let badge {
+                Text(badge)
+                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .foregroundStyle(warmPalette.accent.swiftUIColor)
+                    .lineLimit(1)
+            }
         }
-        .foregroundStyle(isActive ? themeEngine.surfaceAccentColor : themeEngine.foregroundSecondary)
-        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
     }
 
-    // MARK: - Action Row Configuration Sheet
+    // MARK: - Actions & Async Loaders
 
-    private var actionConfigurationSheet: some View {
-        NavigationStack {
-            List {
-                Section("Visible Bottom Actions") {
-                    ForEach(NowPlayingAction.allCases) { action in
-                        let isSelected = enabledActions.contains(action)
-                        Toggle(isOn: Binding(
-                            get: { isSelected },
-                            set: { shouldEnable in
-                                var current = enabledActions
-                                if shouldEnable {
-                                    if !current.contains(action) {
-                                        current.append(action)
-                                    }
-                                } else if current.count > 1 {
-                                    current.removeAll { $0 == action }
-                                }
-                                enabledActionsStorage = current.map(\.rawValue).joined(separator: ",")
-                            }
-                        )) {
-                            Label(action.title, systemImage: action.systemImage)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Customize Actions")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        isShowingActionConfigSheet = false
-                    }
-                }
+    private func handleToggleFavorite(for track: Track) {
+        let next = !isFavorite(for: track)
+        optimisticFavorite = next
+        if let onToggleFavorite {
+            onToggleFavorite(track)
+        } else if let env {
+            Task {
+                let saved = await env.toggleFavorite(for: track)
+                optimisticFavorite = saved
             }
         }
-        .preferredColorScheme(.dark)
     }
 
-    // MARK: - Helpers
+    private func cyclePlaybackSpeed() {
+        let steps = Self.speedSteps
+        let current = engine.playbackRate
+        if let idx = steps.firstIndex(where: { abs($0 - current) < 0.01 }) {
+            let next = steps[(idx + 1) % steps.count]
+            engine.setPlaybackRate(next)
+        } else {
+            engine.setPlaybackRate(1.0)
+        }
+    }
 
-    private func loadHighResArtworkAndTheme() async {
+    private func formattedSpeed(_ rate: Float) -> String {
+        if abs(rate - rate.rounded()) < 0.001 {
+            return String(format: "%.0fx", rate)
+        }
+        if abs((rate * 10) - (rate * 10).rounded()) < 0.001 {
+            return String(format: "%.1fx", rate)
+        }
+        return String(format: "%.2fx", rate)
+    }
+
+    private func loadArtworkAndPalette() async {
         guard let track = engine.currentTrack else {
             highResArtwork = nil
+            warmPalette = .default
             themeEngine.resetToDefault()
             return
         }
 
         let cacheKey = track.artworkHash ?? track.id.uuidString
-        guard let url = artworkURLProvider?(track) else {
+        var url = artworkURLProvider?(track)
+        if url == nil, let env {
+            url = await env.artworkURL(for: track, size: .nowPlaying1000)
+        }
+
+        guard let url else {
             highResArtwork = nil
-            themeEngine.resetToDefault()
+            withAnimation(.easeInOut(duration: SymfoniumThemeEngine.transitionDuration)) {
+                warmPalette = PlayerWarmPalette.fromThemeEngine(themeEngine)
+            }
             return
         }
 
-        let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return UIImage(data: data)
+        let imageData = await Task.detached(priority: .userInitiated) {
+            try? Data(contentsOf: url)
         }.value
+
+        let image = imageData.flatMap { UIImage(data: $0) }
+        let extractedWarm = await PlayerWarmPalette.extract(fromData: imageData)
 
         guard !Task.isCancelled else { return }
         highResArtwork = image
+        withAnimation(.easeInOut(duration: SymfoniumThemeEngine.transitionDuration)) {
+            warmPalette = extractedWarm
+        }
         themeEngine.updateTheme(from: image, cacheKey: cacheKey)
     }
 
-    private func startSleepTimer(minutes: Int) {
-        cancelSleepTimer()
-        let totalSeconds = TimeInterval(minutes * 60)
-        sleepTimerRemaining = totalSeconds
-        sleepTimerTask = Task {
-            while let remaining = sleepTimerRemaining, remaining > 0, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
-                if let current = sleepTimerRemaining {
-                    let next = current - 1
-                    sleepTimerRemaining = next > 0 ? next : nil
-                    if next <= 0 {
-                        engine.pause()
-                    }
-                }
-            }
-        }
-    }
+    private func loadLyricsIfNeeded() async {
+        guard lyrics == nil else { return }
+        resolvedLyrics = nil
+        guard let track = engine.currentTrack else { return }
+        guard track.hasEmbeddedLyrics || track.sidecarLyricsPath != nil else { return }
+        guard let env else { return }
 
-    private func cancelSleepTimer() {
-        sleepTimerTask?.cancel()
-        sleepTimerTask = nil
-        sleepTimerRemaining = nil
-        sleepAfterCurrentTrack = false
+        isResolvingLyrics = true
+        defer { isResolvingLyrics = false }
+
+        guard let provider = await env.makeProvider(for: track.serverID) else { return }
+        let dirPath = (track.filePath as NSString).deletingLastPathComponent
+        let entries = (try? await provider.listDirectory(path: dirPath)) ?? []
+        let parsed = await LRCParser.resolveLyrics(
+            audioPath: track.filePath,
+            embeddedLyrics: nil,
+            directoryEntries: entries,
+            provider: provider
+        )
+        guard !Task.isCancelled else { return }
+        resolvedLyrics = parsed
     }
 }

@@ -1,5 +1,4 @@
 import AudioEngine
-import SymfoniumCarPlay
 import Casting
 import Core
 import Features
@@ -9,34 +8,54 @@ import Indexer
 import os
 import RemoteProviders
 import SwiftUI
+import SymfoniumCarPlay
 
-/// Main SwiftUI application entry point for Symfonium iOS.
-/// Wires `AppDatabase`, `AudioPlayerEngine`, `SymfoniumThemeEngine`,
-/// `CastSessionCoordinator`, `CarPlayDependencies`, and `RootTabView`.
+/// Main SwiftUI application entry point for Olien Player.
+/// Wires `AppDatabase`, `KeychainStore`, `PerHostTLSTrustPolicy`, `AudioPlayerEngine`,
+/// `SymfoniumThemeEngine`, `AppEnvironment`, `CastSessionCoordinator`, `CarPlayDependencies`,
+/// and `RootTabView`.
 @main
 @MainActor
 public struct SymfoniumApp: App {
-    private static let logger = Logger(subsystem: "com.symfonium.ios", category: "SymfoniumApp")
+    private static let logger = Logger(subsystem: "com.olien.player", category: "SymfoniumApp")
 
     private let database: AppDatabase
     private let offlineCacheManager: OfflineCacheManager
     private let artworkCache: ArtworkCache
+    private let keychainStore: KeychainStore
+    private let tlsTrustPolicy: PerHostTLSTrustPolicy
 
     @State private var playerEngine: AudioPlayerEngine
     @State private var themeEngine: SymfoniumThemeEngine
+    @State private var environment: AppEnvironment
     @State private var castCoordinator: CastSessionCoordinator
 
     public init() {
         let database = Self.makeDatabase()
         let offlineCacheManager = OfflineCacheManager()
         let artworkCache = ArtworkCache()
-        let providerResolver = Self.makeProviderResolver(database: database)
+        let keychainStore = KeychainStore()
+        let tlsTrustPolicy = PerHostTLSTrustPolicy()
+        let providerResolver = Self.makeProviderResolver(
+            database: database,
+            keychainStore: keychainStore,
+            tlsTrustPolicy: tlsTrustPolicy
+        )
 
         let playerEngine = AudioPlayerEngine(
             offlineCacheManager: offlineCacheManager,
             providerResolver: providerResolver
         )
         let themeEngine = SymfoniumThemeEngine()
+        let environment = AppEnvironment(
+            database: database,
+            playerEngine: playerEngine,
+            themeEngine: themeEngine,
+            artworkCache: artworkCache,
+            offlineCacheManager: offlineCacheManager,
+            keychainStore: keychainStore,
+            tlsTrustPolicy: tlsTrustPolicy
+        )
         let castProxy = CastLocalStreamProxy(
             offlineCacheManager: offlineCacheManager,
             artworkCache: artworkCache,
@@ -58,20 +77,19 @@ public struct SymfoniumApp: App {
         self.database = database
         self.offlineCacheManager = offlineCacheManager
         self.artworkCache = artworkCache
+        self.keychainStore = keychainStore
+        self.tlsTrustPolicy = tlsTrustPolicy
         self._playerEngine = State(initialValue: playerEngine)
         self._themeEngine = State(initialValue: themeEngine)
+        self._environment = State(initialValue: environment)
         self._castCoordinator = State(initialValue: castCoordinator)
     }
 
     public var body: some Scene {
         WindowGroup {
-            RootTabView(
-                database: database,
-                playerEngine: playerEngine,
-                artworkCache: artworkCache,
-                themeEngine: themeEngine
-            )
-            .environment(castCoordinator)
+            RootTabView()
+                .environment(environment)
+                .environment(castCoordinator)
         }
     }
 
@@ -98,7 +116,9 @@ public struct SymfoniumApp: App {
     }
 
     private static func makeProviderResolver(
-        database: AppDatabase
+        database: AppDatabase,
+        keychainStore: KeychainStore,
+        tlsTrustPolicy: PerHostTLSTrustPolicy
     ) -> @Sendable (UUID) async -> (any RemoteMediaProvider)? {
         { serverID in
             let profile: ServerProfile? = try? await database.dbWriter.read { db in
@@ -112,11 +132,21 @@ public struct SymfoniumApp: App {
 
             switch profile.protocolType {
             case .webdav:
-                return WebDAVProvider(profile: profile)
+                return WebDAVProvider(
+                    profile: profile,
+                    keychainStore: keychainStore,
+                    tlsTrustPolicy: tlsTrustPolicy
+                )
             case .smb:
-                return SMBProvider(profile: profile)
+                return SMBProvider(
+                    profile: profile,
+                    keychainStore: keychainStore
+                )
             case .ftp:
-                return FTPProvider(profile: profile)
+                return FTPProvider(
+                    profile: profile,
+                    keychainStore: keychainStore
+                )
             }
         }
     }

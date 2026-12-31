@@ -1,6 +1,6 @@
 name: SymfoniumIOS
 options:
-  bundleIdPrefix: com.symfonium
+  bundleIdPrefix: com.olien
   deploymentTarget:
     iOS: "18.0"
 packages:
@@ -12,17 +12,22 @@ targets:
     platform: iOS
     sources:
       - path: App/Sources/SymfoniumApp.swift
+      - path: App/Resources/Assets.xcassets
     info:
       path: App/Resources/Info.plist
     entitlements:
       path: App/Resources/App-Standard.entitlements
     settings:
       base:
-        PRODUCT_NAME: SymfoniumIOS
-        PRODUCT_BUNDLE_IDENTIFIER: com.symfonium.ios
+        PRODUCT_NAME: OlienPlayer
+        PRODUCT_BUNDLE_IDENTIFIER: com.olien.player
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: App/Resources/Info.plist
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
         DEVELOPMENT_TEAM: ""
         CODE_SIGNING_ALLOWED: "NO"

@@ -10,19 +10,33 @@ public struct QueueSheet: View {
     @Bindable public var engine: AudioPlayerEngine
     public var themeEngine: SymfoniumThemeEngine
     public var artworkURLProvider: (@Sendable (Track) -> URL?)?
+    public var warmPalette: PlayerWarmPalette?
 
     public init(
         engine: AudioPlayerEngine,
         themeEngine: SymfoniumThemeEngine,
-        artworkURLProvider: (@Sendable (Track) -> URL?)? = nil
+        artworkURLProvider: (@Sendable (Track) -> URL?)? = nil,
+        warmPalette: PlayerWarmPalette? = nil
     ) {
         self.engine = engine
         self.themeEngine = themeEngine
         self.artworkURLProvider = artworkURLProvider
+        self.warmPalette = warmPalette
     }
 
     private var queue: PlaybackQueue {
         engine.queue
+    }
+
+    private var palette: PlayerWarmPalette {
+        warmPalette ?? PlayerWarmPalette.fromThemeEngine(themeEngine)
+    }
+
+    private var queueTitle: String {
+        guard let idx = queue.currentIndex, !queue.isEmpty else {
+            return "播放佇列"
+        }
+        return "正在播放 \(idx + 1) / \(queue.count)"
     }
 
     private var totalDurationText: String {
@@ -33,7 +47,7 @@ public struct QueueSheet: View {
     public var body: some View {
         NavigationStack {
             ZStack {
-                themeEngine.backgroundGradient
+                palette.backgroundGradient
                     .ignoresSafeArea()
 
                 if queue.isEmpty {
@@ -42,15 +56,14 @@ public struct QueueSheet: View {
                     queueList
                 }
             }
-            .navigationTitle("Playing Queue")
+            .navigationTitle(queueTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
-                    .foregroundStyle(themeEngine.foregroundPrimary)
+                    .foregroundStyle(palette.inkPrimary.swiftUIColor)
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -60,11 +73,11 @@ public struct QueueSheet: View {
                         Image(systemName: "shuffle")
                             .foregroundStyle(
                                 queue.isShuffled
-                                    ? themeEngine.surfaceAccentColor
-                                    : themeEngine.foregroundSecondary
+                                    ? palette.accent.swiftUIColor
+                                    : palette.inkSecondary.swiftUIColor
                             )
                     }
-                    .accessibilityLabel(queue.isShuffled ? "Disable Shuffle" : "Enable Shuffle")
+                    .accessibilityLabel(queue.isShuffled ? "關閉隨機播放" : "開啟隨機播放")
 
                     Button {
                         queue.cycleRepeatMode()
@@ -72,11 +85,11 @@ public struct QueueSheet: View {
                         Image(systemName: repeatIconName)
                             .foregroundStyle(
                                 queue.repeatMode != .off
-                                    ? themeEngine.surfaceAccentColor
-                                    : themeEngine.foregroundSecondary
+                                    ? palette.accent.swiftUIColor
+                                    : palette.inkSecondary.swiftUIColor
                             )
                     }
-                    .accessibilityLabel("Repeat Mode: \(queue.repeatMode.rawValue)")
+                    .accessibilityLabel("重複模式：\(queue.repeatMode.rawValue)")
 
                     if !queue.isEmpty {
                         Button(role: .destructive) {
@@ -84,14 +97,13 @@ public struct QueueSheet: View {
                             queue.clear()
                         } label: {
                             Image(systemName: "trash")
-                                .foregroundStyle(themeEngine.foregroundSecondary)
+                                .foregroundStyle(palette.inkSecondary.swiftUIColor)
                         }
-                        .accessibilityLabel("Clear Queue")
+                        .accessibilityLabel("清空佇列")
                     }
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     private var repeatIconName: String {
@@ -105,15 +117,15 @@ public struct QueueSheet: View {
         List {
             Section {
                 HStack {
-                    Text("\(queue.count) tracks")
+                    Text("\(queue.count) 首曲目")
                     Text("•")
                     Text(totalDurationText)
                     Spacer()
                     EditButton()
-                        .foregroundStyle(themeEngine.surfaceAccentColor)
+                        .foregroundStyle(palette.accent.swiftUIColor)
                 }
-                .font(.caption)
-                .foregroundStyle(themeEngine.foregroundSecondary)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.inkSecondary.swiftUIColor)
                 .listRowBackground(Color.clear)
             }
 
@@ -122,10 +134,10 @@ public struct QueueSheet: View {
                     queueRow(item: item, index: index)
                         .listRowBackground(
                             index == queue.currentIndex
-                                ? themeEngine.surfaceAccentColor.opacity(0.18)
-                                : Color.white.opacity(0.04)
+                                ? palette.surfacePill.swiftUIColor
+                                : palette.surfacePill.swiftUIColor.opacity(0.45)
                         )
-                        .listRowSeparatorTint(Color.white.opacity(0.1))
+                        .listRowSeparatorTint(palette.inkSecondary.swiftUIColor.opacity(0.18))
                 }
                 .onMove { source, destination in
                     queue.move(fromOffsets: source, toOffset: destination)
@@ -154,34 +166,34 @@ public struct QueueSheet: View {
                 PlayerArtworkThumbnail(
                     track: item.track,
                     artworkURL: artworkURLProvider?(item.track),
-                    size: 44,
-                    cornerRadius: 6
+                    size: 46,
+                    cornerRadius: 8
                 )
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         if isCurrent {
                             Image(systemName: "waveform")
-                                .font(.caption2)
-                                .foregroundStyle(themeEngine.surfaceAccentColor)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(palette.accent.swiftUIColor)
                         }
 
                         Text(TrackDisplayHelper.displayTitle(for: item.track))
-                            .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+                            .font(.subheadline.weight(isCurrent ? .bold : .medium))
                             .foregroundStyle(
                                 isCurrent
-                                    ? themeEngine.surfaceAccentColor
-                                    : themeEngine.foregroundPrimary
+                                    ? palette.accent.swiftUIColor
+                                    : palette.inkPrimary.swiftUIColor
                             )
                             .lineLimit(1)
 
                         if item.isUpNextInjected {
-                            Text("NEXT")
+                            Text("下一首")
                                 .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(themeEngine.surfaceAccentColor.opacity(0.25))
-                                .foregroundStyle(themeEngine.surfaceAccentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.accent.swiftUIColor.opacity(0.16))
+                                .foregroundStyle(palette.accent.swiftUIColor)
                                 .clipShape(Capsule())
                         }
                     }
@@ -194,7 +206,7 @@ public struct QueueSheet: View {
                         }
                     }
                     .font(.caption)
-                    .foregroundStyle(themeEngine.foregroundSecondary)
+                    .foregroundStyle(palette.inkSecondary.swiftUIColor)
                     .lineLimit(1)
                 }
 
@@ -202,7 +214,7 @@ public struct QueueSheet: View {
 
                 Text(PlayerTimeFormatter.formatTimestamp(item.track.duration))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(themeEngine.foregroundSecondary)
+                    .foregroundStyle(palette.inkSecondary.swiftUIColor)
             }
             .contentShape(Rectangle())
         }
@@ -212,11 +224,11 @@ public struct QueueSheet: View {
 
     private var emptyQueueState: some View {
         ContentUnavailableView {
-            Label("Queue is Empty", systemImage: "list.bullet")
-                .foregroundStyle(themeEngine.foregroundPrimary)
+            Label("佇列是空的", systemImage: "list.bullet")
+                .foregroundStyle(palette.inkPrimary.swiftUIColor)
         } description: {
-            Text("Select an album, playlist, or track from your library to start listening.")
-                .foregroundStyle(themeEngine.foregroundSecondary)
+            Text("從媒體庫選擇專輯或歌曲即可開始播放。")
+                .foregroundStyle(palette.inkSecondary.swiftUIColor)
         }
     }
 }

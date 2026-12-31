@@ -1,3 +1,4 @@
+import AudioToolbox
 import XCTest
 @testable import AudioEngine
 @testable import Core
@@ -185,5 +186,32 @@ final class PlaybackAndDSPTests: XCTestCase {
         )
         XCTAssertFalse(unclamped.wasClipLimited)
         XCTAssertEqual(Double(unclamped.linearGain), ReplayGainProcessor.dbToLinear(6.0), accuracy: 0.0001)
+    }
+
+    func testRemoteStreamDecoderFileTypeHints() {
+        XCTAssertEqual(
+            RemoteStreamTrackDecoder.fileTypeHint(filePath: "/music/a.flac", audioFormat: "FLAC"),
+            kAudioFileFLACType
+        )
+        XCTAssertEqual(
+            RemoteStreamTrackDecoder.fileTypeHint(filePath: "/music/a.mp3", audioFormat: "MP3"),
+            kAudioFileMP3Type
+        )
+        XCTAssertEqual(
+            RemoteStreamTrackDecoder.fileTypeHint(filePath: "/music/a.m4a", audioFormat: "ALAC"),
+            kAudioFileM4AType
+        )
+        XCTAssertEqual(
+            RemoteStreamTrackDecoder.fileTypeHint(filePath: "/music/a.wav", audioFormat: "WAV"),
+            kAudioFileWAVEType
+        )
+        XCTAssertEqual(
+            RemoteStreamTrackDecoder.fileTypeHint(filePath: "/music/a.aiff", audioFormat: "AIFF"),
+            kAudioFileAIFFType
+        )
+        XCTAssertEqual(
+            RemoteStreamTrackDecoder.fileTypeHint(filePath: "/music/a.aac", audioFormat: "AAC"),
+            kAudioFileAAC_ADTSType
+        )
     }
 }

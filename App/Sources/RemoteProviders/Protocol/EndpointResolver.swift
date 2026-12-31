@@ -62,16 +62,20 @@ public actor EndpointResolver {
 
         onStateChange?(.resolvingEndpoint)
 
-        if await tcpProbe(primary, profile.port, lanProbeTimeoutSeconds) {
+        let rawFallback = profile.fallbackHost?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasFallback = rawFallback.map { !$0.isEmpty } ?? false
+        let primaryTimeout = hasFallback ? max(lanProbeTimeoutSeconds, 3.0) : min(max(lanProbeTimeoutSeconds, profile.connectionTimeoutSeconds), 15.0)
+
+        if await tcpProbe(primary, profile.port, primaryTimeout) {
             return ResolvedEndpoint(host: primary, port: profile.port, usedFallback: false)
         }
 
-        if let rawFallback = profile.fallbackHost?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawFallback.isEmpty {
+        if let rawFallback, !rawFallback.isEmpty {
             if ServerProfile.isQuickConnectHost(rawFallback) {
                 throw RemoteProviderError.quickConnectUnsupported
             }
-            if await tcpProbe(rawFallback, profile.port, lanProbeTimeoutSeconds) {
+            let fallbackTimeout = min(max(lanProbeTimeoutSeconds, profile.connectionTimeoutSeconds), 10.0)
+            if await tcpProbe(rawFallback, profile.port, fallbackTimeout) {
                 return ResolvedEndpoint(host: rawFallback, port: profile.port, usedFallback: true)
             }
             throw RemoteProviderError.endpointUnreachable(primary: primary, fallback: rawFallback)

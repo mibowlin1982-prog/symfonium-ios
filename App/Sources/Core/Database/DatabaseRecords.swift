@@ -30,6 +30,18 @@ extension ServerProfile: TableRecord, FetchableRecord, PersistableRecord {
         let patternsData = Data(patternsJSON.utf8)
         let patterns = (try? JSONDecoder().decode([String].self, from: patternsData))
             ?? ServerProfile.defaultSynologyIgnoredPatterns
+        let basePath: String = row["base_path"]
+        let foldersJSON: String? = row["library_folders_json"]
+        let decodedFolders: [LibraryFolder]
+        if let foldersJSON,
+           let foldersData = foldersJSON.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode([LibraryFolder].self, from: foldersData),
+           !parsed.isEmpty {
+            decodedFolders = parsed
+        } else {
+            decodedFolders = [LibraryFolder(path: basePath, kind: .music)]
+        }
+        let allowSelfSigned: Bool = row["allow_self_signed_for_host"] ?? false
 
         self.init(
             id: id,
@@ -40,7 +52,9 @@ extension ServerProfile: TableRecord, FetchableRecord, PersistableRecord {
             port: row["port"],
             useTLS: row["use_tls"],
             pinSelfSignedTLS: row["pin_self_signed_tls"],
-            basePath: row["base_path"],
+            allowSelfSignedForHost: allowSelfSigned,
+            basePath: basePath,
+            libraryFolders: decodedFolders,
             username: row["username"],
             connectionTimeoutSeconds: row["connection_timeout_seconds"],
             maxConcurrentConnections: row["max_concurrent_connections"],
@@ -54,6 +68,8 @@ extension ServerProfile: TableRecord, FetchableRecord, PersistableRecord {
     public func encode(to container: inout PersistenceContainer) throws {
         let patternsData = try JSONEncoder().encode(ignoredDirectoryPatterns)
         let patternsJSON = String(data: patternsData, encoding: .utf8) ?? "[]"
+        let foldersData = try JSONEncoder().encode(effectiveLibraryFolders)
+        let foldersJSON = String(data: foldersData, encoding: .utf8) ?? "[]"
 
         container["id"] = id.uuidString
         container["name"] = name
@@ -63,7 +79,9 @@ extension ServerProfile: TableRecord, FetchableRecord, PersistableRecord {
         container["port"] = port
         container["use_tls"] = useTLS
         container["pin_self_signed_tls"] = pinSelfSignedTLS
+        container["allow_self_signed_for_host"] = allowSelfSignedForHost
         container["base_path"] = basePath
+        container["library_folders_json"] = foldersJSON
         container["username"] = username
         container["connection_timeout_seconds"] = connectionTimeoutSeconds
         container["max_concurrent_connections"] = maxConcurrentConnections

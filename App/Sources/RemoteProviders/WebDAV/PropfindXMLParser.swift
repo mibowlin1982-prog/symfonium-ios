@@ -135,6 +135,13 @@ private final class ParserDelegate: NSObject, XMLParserDelegate {
         let extractedPath: String
         if let url = URL(string: response.href), url.scheme != nil {
             extractedPath = RemotePathUtilities.percentDecodePath(url.path)
+        } else if let schemeRange = response.href.range(of: "://") {
+            let afterScheme = response.href[schemeRange.upperBound...]
+            if let slashIndex = afterScheme.firstIndex(of: "/") {
+                extractedPath = RemotePathUtilities.percentDecodePath(String(afterScheme[slashIndex...]))
+            } else {
+                extractedPath = "/"
+            }
         } else {
             extractedPath = RemotePathUtilities.percentDecodePath(response.href)
         }

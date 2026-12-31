@@ -267,6 +267,59 @@ final class ScannerAndSmartPlaylistTests: XCTestCase {
         let wildcardResults = try await db.fetchTracks(for: wildcardRule, referenceDate: now)
         XCTAssertTrue(wildcardResults.isEmpty)
     }
+
+    func testIncrementalScannerAggregatesAlbumsAndArtistsAcrossMultipleFolders() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let server = ServerProfile(
+            name: "MultiFolder NAS",
+            protocolType: .webdav,
+            primaryHost: "111.185.72.10",
+            port: 5006,
+            useTLS: true,
+            allowSelfSignedForHost: true,
+            basePath: "/music",
+            libraryFolders: [
+                LibraryFolder(path: "/music", kind: .music),
+                LibraryFolder(path: "/audiobooks", kind: .audiobook)
+            ]
+        )
+        try await db.dbWriter.write { database in
+            try server.insert(database)
+        }
+
+        let source = MockRemoteScanSource(directories: [
+            "/music": [
+                RemoteScanEntry(name: "01 One.flac", path: "/music/01 One.flac", isDirectory: false, size: 1024)
+            ],
+            "/audiobooks": [
+                RemoteScanEntry(name: "02 Two.mp3", path: "/audiobooks/02 Two.mp3", isDirectory: false, size: 2048)
+            ]
+        ])
+
+        let scanner = IncrementalLibraryScanner(
+            profile: server,
+            source: source,
+            database: db,
+            tagReader: MockAudioTagReader()
+        )
+        let result = try await scanner.scan()
+        XCTAssertEqual(result.addedCount, 2)
+
+        try await db.dbWriter.read { database in
+            let albums = try Album.fetchAll(database)
+            let artists = try Artist.fetchAll(database)
+            let tracks = try Track.fetchAll(database)
+
+            XCTAssertEqual(albums.count, 1)
+            XCTAssertEqual(albums.first?.trackCount, 2)
+            XCTAssertNotNil(albums.first?.artworkHash)
+            XCTAssertEqual(artists.count, 1)
+            XCTAssertEqual(artists.first?.albumCount, 1)
+            XCTAssertEqual(artists.first?.trackCount, 2)
+            XCTAssertTrue(tracks.allSatisfy { $0.albumID == albums.first?.id })
+            XCTAssertTrue(tracks.allSatisfy { $0.artistID == artists.first?.id })
+        }
+    }
 }
 
 // MARK: - Test Doubles

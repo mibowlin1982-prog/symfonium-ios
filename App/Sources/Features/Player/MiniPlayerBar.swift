@@ -13,7 +13,7 @@ public enum PlayerTimeFormatter {
         if hours > 0 {
             return String(format: "%d:%02d:%02d", hours, minutes, secs)
         }
-        return String(format: "%d:%02d", minutes, secs)
+        return String(format: "%02d:%02d", minutes, secs)
     }
 
     public static func formatRemaining(_ elapsed: TimeInterval, duration: TimeInterval) -> String {
@@ -26,9 +26,9 @@ public enum PlayerTimeFormatter {
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
         if hours > 0 {
-            return "\(hours) hr \(minutes) min"
+            return "\(hours) 小時 \(minutes) 分鐘"
         }
-        return "\(minutes) min"
+        return "\(minutes) 分鐘"
     }
 }
 
@@ -36,16 +36,24 @@ public enum PlayerTimeFormatter {
 public enum TrackDisplayHelper {
     public static func displayTitle(for track: Track) -> String {
         let trimmed = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Unknown Track" : trimmed
+        return trimmed.isEmpty ? "未知曲目" : trimmed
     }
 
     public static func displayArtist(for track: Track) -> String {
         let trimmed = track.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Unknown Artist" : trimmed
+        return trimmed.isEmpty ? "未知演出者" : trimmed
+    }
+
+    public static func displayAlbum(for track: Track) -> String? {
+        guard let trimmed = track.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     public static func initials(for track: Track) -> String {
-        let source = (track.albumTitle?.isEmpty == false ? track.albumTitle : nil) ?? displayTitle(for: track)
+        let source = displayAlbum(for: track) ?? displayTitle(for: track)
         let words = source.split(separator: " ")
         let letters = words.prefix(2).compactMap { $0.first }
         let result = String(letters).uppercased()
@@ -53,7 +61,7 @@ public enum TrackDisplayHelper {
     }
 }
 
-/// Off-main-thread thumbnail loader with monogram fallback.
+/// Off-main-thread thumbnail loader with warm monogram fallback.
 public struct PlayerArtworkThumbnail: View {
     public let track: Track
     public let artworkURL: URL?
@@ -65,8 +73,8 @@ public struct PlayerArtworkThumbnail: View {
     public init(
         track: Track,
         artworkURL: URL?,
-        size: CGFloat = 44,
-        cornerRadius: CGFloat = 8
+        size: CGFloat = 48,
+        cornerRadius: CGFloat = 10
     ) {
         self.track = track
         self.artworkURL = artworkURL
@@ -84,15 +92,15 @@ public struct PlayerArtworkThumbnail: View {
                 ZStack {
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(0.18),
-                            Color.white.opacity(0.06)
+                            Color(red: 0.86, green: 0.82, blue: 0.80),
+                            Color(red: 0.74, green: 0.69, blue: 0.68)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                     Text(TrackDisplayHelper.initials(for: track))
                         .font(.system(size: max(12, size * 0.34), weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(Color(red: 0.20, green: 0.17, blue: 0.16).opacity(0.8))
                 }
             }
         }
@@ -169,7 +177,7 @@ public struct MarqueeText: View {
                 restartAnimationIfNeeded()
             }
         }
-        .frame(height: 20)
+        .frame(height: 22)
         .accessibilityLabel(text)
     }
 
@@ -201,7 +209,7 @@ public struct MarqueeText: View {
     }
 }
 
-/// Persistent floating glass/tinted Mini-Player bar positioned above the `TabView`.
+/// Persistent floating rounded tinted Mini-Player pill modeled after the Symfonium home screen.
 /// Supports horizontal swipe to skip tracks, tap to expand, and upward drag to expand.
 public struct MiniPlayerBar: View {
     public var engine: AudioPlayerEngine
@@ -210,6 +218,7 @@ public struct MiniPlayerBar: View {
     public var onExpand: () -> Void
 
     @State private var horizontalDragOffset: CGFloat = 0
+    @State private var warmPalette: PlayerWarmPalette = .default
 
     public init(
         engine: AudioPlayerEngine,
@@ -234,92 +243,76 @@ public struct MiniPlayerBar: View {
 
     public var body: some View {
         if let track = engine.currentTrack {
-            VStack(spacing: 0) {
-                // Thin top progress line
+            HStack(spacing: 12) {
+                PlayerArtworkThumbnail(
+                    track: track,
+                    artworkURL: artworkURLProvider?(track),
+                    size: 56,
+                    cornerRadius: 12
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    MarqueeText(
+                        text: TrackDisplayHelper.displayTitle(for: track),
+                        font: .system(size: 16, weight: .semibold),
+                        color: warmPalette.inkPrimary.swiftUIColor
+                    )
+
+                    HStack(spacing: 5) {
+                        Text(TrackDisplayHelper.displayArtist(for: track))
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
+                            .lineLimit(1)
+
+                        if engine.playbackState == .loading {
+                            Text("• 喚醒 NAS…")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(warmPalette.miniPlayerAccent.swiftUIColor)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    engine.togglePlayPause()
+                } label: {
+                    Image(systemName: isPlayingOrBuffering ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(warmPalette.miniPlayerAccent.swiftUIColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlayingOrBuffering ? "暫停" : "播放")
+            }
+            .padding(.leading, 4)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4)
+            .overlay(alignment: .bottom) {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Rectangle()
-                            .fill(Color.white.opacity(0.14))
+                            .fill(warmPalette.miniPlayerAccent.swiftUIColor.opacity(0.16))
                         Rectangle()
-                            .fill(themeEngine.surfaceAccentColor)
+                            .fill(warmPalette.miniPlayerAccent.swiftUIColor.opacity(0.85))
                             .frame(width: proxy.size.width * progressFraction)
                     }
                 }
                 .frame(height: 2.5)
-
-                HStack(spacing: 12) {
-                    PlayerArtworkThumbnail(
-                        track: track,
-                        artworkURL: artworkURLProvider?(track),
-                        size: 42,
-                        cornerRadius: 8
-                    )
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        MarqueeText(
-                            text: TrackDisplayHelper.displayTitle(for: track),
-                            font: .subheadline.weight(.semibold),
-                            color: themeEngine.foregroundPrimary
-                        )
-
-                        HStack(spacing: 4) {
-                            Text(TrackDisplayHelper.displayArtist(for: track))
-                                .font(.caption)
-                                .foregroundStyle(themeEngine.foregroundSecondary)
-                                .lineLimit(1)
-
-                            if engine.playbackState == .loading {
-                                Text("• Waking NAS...")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(themeEngine.surfaceAccentColor)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 14) {
-                        Button {
-                            engine.togglePlayPause()
-                        } label: {
-                            Image(systemName: isPlayingOrBuffering ? "pause.fill" : "play.fill")
-                                .font(.title3)
-                                .foregroundStyle(themeEngine.foregroundPrimary)
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(isPlayingOrBuffering ? "Pause" : "Play")
-
-                        Button {
-                            Task { await engine.skipToNext() }
-                        } label: {
-                            Image(systemName: "forward.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(themeEngine.foregroundSecondary)
-                                .frame(width: 28, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("Next Track")
-                    }
-                }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
             }
-            .background {
+            .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(themeEngine.surfaceAccentColor.opacity(0.14))
-                    )
-            }
+                    .fill(warmPalette.miniPlayerBackground.swiftUIColor)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                    .strokeBorder(warmPalette.miniPlayerAccent.swiftUIColor.opacity(0.14), lineWidth: 0.5)
             )
-            .shadow(color: .black.opacity(0.32), radius: 12, x: 0, y: 6)
+            .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 4)
             .offset(x: horizontalDragOffset)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -349,9 +342,29 @@ public struct MiniPlayerBar: View {
                         }
                     }
             )
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
+            .task(id: track.artworkHash ?? track.id.uuidString) {
+                await refreshWarmPalette(for: track)
+            }
             .accessibilityElement(children: .contain)
-            .accessibilityHint("Tap or swipe up to expand Now Playing. Swipe left or right to change tracks.")
+            .accessibilityHint("點按或向上滑動展開正在播放，左右滑動切換曲目。")
+        }
+    }
+
+    private func refreshWarmPalette(for track: Track) async {
+        guard let url = artworkURLProvider?(track) else {
+            withAnimation(.easeInOut(duration: 0.4)) {
+                warmPalette = PlayerWarmPalette.fromThemeEngine(themeEngine)
+            }
+            return
+        }
+        let data = await Task.detached(priority: .utility) {
+            try? Data(contentsOf: url)
+        }.value
+        let extracted = await PlayerWarmPalette.extract(fromData: data)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.4)) {
+            warmPalette = extracted
         }
     }
 }

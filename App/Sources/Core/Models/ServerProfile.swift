@@ -1,5 +1,31 @@
 import Foundation
 
+/// Media type assigned to a configured library folder on a remote server.
+public enum MediaLibraryKind: String, Sendable, Codable, CaseIterable, Hashable {
+    case music
+    case audiobook
+
+    public var displayName: String {
+        switch self {
+        case .music: return "音樂"
+        case .audiobook: return "有聲書"
+        }
+    }
+}
+
+/// A remote folder configured as a scanned media library inside a `ServerProfile`.
+public struct LibraryFolder: Sendable, Identifiable, Codable, Hashable {
+    public let id: UUID
+    public var path: String
+    public var kind: MediaLibraryKind
+
+    public init(id: UUID = UUID(), path: String, kind: MediaLibraryKind = .music) {
+        self.id = id
+        self.path = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.kind = kind
+    }
+}
+
 /// Supported remote file server protocols.
 public enum ServerProtocol: String, Sendable, Codable, CaseIterable, Hashable {
     case webdav
@@ -48,8 +74,24 @@ public struct ServerProfile: Sendable, Identifiable, Codable, Hashable {
     /// Enables per-host SHA-256 certificate pinning (e.g., for self-signed Synology DSM HTTPS on port 5006).
     public var pinSelfSignedTLS: Bool
 
+    /// Allows accepting a self-signed TLS certificate for this host (still surfaces fingerprint for TOFU pinning).
+    public var allowSelfSignedForHost: Bool
+
     /// Root share or remote folder path (e.g., "/music").
     public var basePath: String
+
+    /// Configured media-library folders to scan on this server. Defaults to `[LibraryFolder(path: basePath)]`.
+    public var libraryFolders: [LibraryFolder]
+
+    /// Effective folders to scan, falling back to `[LibraryFolder(path: basePath, kind: .music)]` when empty.
+    public var effectiveLibraryFolders: [LibraryFolder] {
+        let nonEmpty = libraryFolders.filter { !$0.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !nonEmpty.isEmpty {
+            return nonEmpty
+        }
+        let fallback = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [LibraryFolder(path: fallback.isEmpty ? "/" : fallback, kind: .music)]
+    }
 
     /// Non-secret username; password is stored in `KeychainStore` keyed by `id`.
     public var username: String?
@@ -86,7 +128,9 @@ public struct ServerProfile: Sendable, Identifiable, Codable, Hashable {
         port: Int? = nil,
         useTLS: Bool = true,
         pinSelfSignedTLS: Bool = false,
+        allowSelfSignedForHost: Bool = false,
         basePath: String = "/",
+        libraryFolders: [LibraryFolder]? = nil,
         username: String? = nil,
         connectionTimeoutSeconds: TimeInterval = 15.0,
         maxConcurrentConnections: Int? = nil,
@@ -103,7 +147,14 @@ public struct ServerProfile: Sendable, Identifiable, Codable, Hashable {
         self.useTLS = useTLS
         self.port = port ?? protocolType.defaultPort(useTLS: useTLS)
         self.pinSelfSignedTLS = pinSelfSignedTLS
-        self.basePath = basePath
+        self.allowSelfSignedForHost = allowSelfSignedForHost
+        let normalizedBase = basePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : basePath
+        self.basePath = normalizedBase
+        if let libraryFolders, !libraryFolders.isEmpty {
+            self.libraryFolders = libraryFolders
+        } else {
+            self.libraryFolders = [LibraryFolder(path: normalizedBase, kind: .music)]
+        }
         self.username = username
         self.connectionTimeoutSeconds = max(15.0, connectionTimeoutSeconds)
         let cap = maxConcurrentConnections ?? protocolType.defaultMaxConcurrentConnections
@@ -112,6 +163,57 @@ public struct ServerProfile: Sendable, Identifiable, Codable, Hashable {
         self.isEnabled = isEnabled
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, protocolType, primaryHost, fallbackHost, port, useTLS
+        case pinSelfSignedTLS, allowSelfSignedForHost, basePath, libraryFolders
+        case username, connectionTimeoutSeconds, maxConcurrentConnections
+        case ignoredDirectoryPatterns, isEnabled, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(UUID.self, forKey: .id)
+        let name = try container.decode(String.self, forKey: .name)
+        let protocolType = try container.decode(ServerProtocol.self, forKey: .protocolType)
+        let primaryHost = try container.decode(String.self, forKey: .primaryHost)
+        let fallbackHost = try container.decodeIfPresent(String.self, forKey: .fallbackHost)
+        let useTLS = try container.decodeIfPresent(Bool.self, forKey: .useTLS) ?? true
+        let port = try container.decodeIfPresent(Int.self, forKey: .port)
+        let pinSelfSignedTLS = try container.decodeIfPresent(Bool.self, forKey: .pinSelfSignedTLS) ?? false
+        let allowSelfSignedForHost = try container.decodeIfPresent(Bool.self, forKey: .allowSelfSignedForHost) ?? false
+        let basePath = try container.decodeIfPresent(String.self, forKey: .basePath) ?? "/"
+        let libraryFolders = try container.decodeIfPresent([LibraryFolder].self, forKey: .libraryFolders)
+        let username = try container.decodeIfPresent(String.self, forKey: .username)
+        let timeout = try container.decodeIfPresent(TimeInterval.self, forKey: .connectionTimeoutSeconds) ?? 15.0
+        let maxConn = try container.decodeIfPresent(Int.self, forKey: .maxConcurrentConnections)
+        let ignored = try container.decodeIfPresent([String].self, forKey: .ignoredDirectoryPatterns)
+            ?? Self.defaultSynologyIgnoredPatterns
+        let isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        let createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        let updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+
+        self.init(
+            id: id,
+            name: name,
+            protocolType: protocolType,
+            primaryHost: primaryHost,
+            fallbackHost: fallbackHost,
+            port: port,
+            useTLS: useTLS,
+            pinSelfSignedTLS: pinSelfSignedTLS,
+            allowSelfSignedForHost: allowSelfSignedForHost,
+            basePath: basePath,
+            libraryFolders: libraryFolders,
+            username: username,
+            connectionTimeoutSeconds: timeout,
+            maxConcurrentConnections: maxConn,
+            ignoredDirectoryPatterns: ignored,
+            isEnabled: isEnabled,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
     }
 
     /// Creates a pre-configured `ServerProfile` optimized for a Synology DS223 running DSM 7.x.

@@ -1,431 +1,514 @@
 import AudioEngine
 import Core
 import Foundation
-import GRDB
 import Indexer
-import Observation
 import SwiftUI
 
-/// Customizable sections displayed on the Home Dashboard.
+/// Customizable home section identifiers (also persisted in settings).
 public enum HomeSectionKind: String, CaseIterable, Identifiable, Codable, Sendable {
-    case recentlyPlayed = "recently_played"
     case recentlyAdded = "recently_added"
-    case mostPlayed = "most_played"
-    case randomMix = "random_mix"
+    case quickActions = "quick_actions"
+    case continueListening = "continue_listening"
+    case lastPlayedAlbums = "last_played_albums"
+    case rediscoverAlbums = "rediscover_albums"
+    case favoriteSongs = "favorite_songs"
+    case mostPlayedAlbums = "most_played_albums"
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .recentlyPlayed: return "Recently Played"
-        case .recentlyAdded: return "Recently Added"
-        case .mostPlayed: return "Most Played"
-        case .randomMix: return "Random Mix"
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .recentlyPlayed: return "clock.arrow.circlepath"
-        case .recentlyAdded: return "sparkles"
-        case .mostPlayed: return "flame.fill"
-        case .randomMix: return "shuffle"
+        case .recentlyAdded: return "最近新增的專輯"
+        case .quickActions: return "快速動作"
+        case .continueListening: return "繼續收聽"
+        case .lastPlayedAlbums: return "上次播放的專輯"
+        case .rediscoverAlbums: return "重新探索專輯"
+        case .favoriteSongs: return "最愛的歌曲"
+        case .mostPlayedAlbums: return "最常播放的專輯"
         }
     }
 }
 
-public struct HomeSectionPreference: Identifiable, Codable, Sendable, Equatable {
-    public let kind: HomeSectionKind
-    public var isEnabled: Bool
-
-    public var id: HomeSectionKind { kind }
-
-    public init(kind: HomeSectionKind, isEnabled: Bool = true) {
-        self.kind = kind
-        self.isEnabled = isEnabled
-    }
-}
-
-struct HomeDashboardSnapshot: Sendable {
-    let recentlyPlayed: [Track]
-    let recentlyAddedAlbums: [Album]
-    let mostPlayed: [Track]
-    let randomMix: [Track]
-}
-
-/// ViewModel for `HomeDashboardView`. Executes all GRDB queries asynchronously off `@MainActor`.
-@MainActor
-@Observable
-public final class HomeDashboardViewModel {
-    private static let preferencesKey = "symfonium.home.sectionPreferences.v1"
-
-    public private(set) var recentlyPlayed: [Track] = []
-    public private(set) var recentlyAddedAlbums: [Album] = []
-    public private(set) var mostPlayed: [Track] = []
-    public private(set) var randomMix: [Track] = []
-    public private(set) var isLoading: Bool = false
-    public private(set) var errorMessage: String?
-
-    public var sectionPreferences: [HomeSectionPreference] {
-        didSet { savePreferences() }
-    }
-
-    private let database: AppDatabase
-
-    public init(database: AppDatabase) {
-        self.database = database
-        self.sectionPreferences = Self.loadPreferences()
-    }
-
-    public var enabledSections: [HomeSectionKind] {
-        sectionPreferences.filter(\.isEnabled).map(\.kind)
-    }
-
-    public func loadDashboard() async {
-        isLoading = true
-        errorMessage = nil
-        do {
-            let snapshot = try await Self.fetchSnapshot(database: database)
-            recentlyPlayed = snapshot.recentlyPlayed
-            recentlyAddedAlbums = snapshot.recentlyAddedAlbums
-            mostPlayed = snapshot.mostPlayed
-            randomMix = snapshot.randomMix
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-        isLoading = false
-    }
-
-    public func reshuffleRandomMix() async {
-        do {
-            randomMix = try await Self.fetchRandomMix(database: database)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    public func moveSections(from source: IndexSet, to destination: Int) {
-        var updated = sectionPreferences
-        updated.move(fromOffsets: source, toOffset: destination)
-        sectionPreferences = updated
-    }
-
-    public func resetPreferences() {
-        sectionPreferences = HomeSectionKind.allCases.map { HomeSectionPreference(kind: $0, isEnabled: true) }
-    }
-
-    // MARK: - Background Database Queries (nonisolated off @MainActor)
-
-    nonisolated private static func fetchSnapshot(database: AppDatabase) async throws -> HomeDashboardSnapshot {
-        try await database.dbWriter.read { db in
-            let recentlyPlayed = try Track.fetchAll(
-                db,
-                sql: """
-                    SELECT * FROM tracks
-                    WHERE last_played_at IS NOT NULL
-                    ORDER BY last_played_at DESC
-                    LIMIT 20
-                    """
-            )
-
-            let recentlyAddedAlbums = try Album.fetchAll(
-                db,
-                sql: """
-                    SELECT * FROM albums
-                    ORDER BY added_at DESC
-                    LIMIT 20
-                    """
-            )
-
-            let mostPlayed = try Track.fetchAll(
-                db,
-                sql: """
-                    SELECT * FROM tracks
-                    WHERE play_count > 0
-                    ORDER BY play_count DESC, last_played_at DESC
-                    LIMIT 20
-                    """
-            )
-
-            let randomMix = try Track.fetchAll(
-                db,
-                sql: """
-                    SELECT * FROM tracks
-                    ORDER BY RANDOM()
-                    LIMIT 20
-                    """
-            )
-
-            return HomeDashboardSnapshot(
-                recentlyPlayed: recentlyPlayed,
-                recentlyAddedAlbums: recentlyAddedAlbums,
-                mostPlayed: mostPlayed,
-                randomMix: randomMix
-            )
-        }
-    }
-
-    nonisolated private static func fetchRandomMix(database: AppDatabase) async throws -> [Track] {
-        try await database.dbWriter.read { db in
-            try Track.fetchAll(
-                db,
-                sql: """
-                    SELECT * FROM tracks
-                    ORDER BY RANDOM()
-                    LIMIT 20
-                    """
-            )
-        }
-    }
-
-    private static func loadPreferences() -> [HomeSectionPreference] {
-        if let data = UserDefaults.standard.data(forKey: preferencesKey),
-           let decoded = try? JSONDecoder().decode([HomeSectionPreference].self, from: data),
-           !decoded.isEmpty {
-            let existingKinds = Set(decoded.map(\.kind))
-            let missing = HomeSectionKind.allCases
-                .filter { !existingKinds.contains($0) }
-                .map { HomeSectionPreference(kind: $0, isEnabled: true) }
-            return decoded + missing
-        }
-        return HomeSectionKind.allCases.map { HomeSectionPreference(kind: $0, isEnabled: true) }
-    }
-
-    private func savePreferences() {
-        if let data = try? JSONEncoder().encode(sectionPreferences) {
-            UserDefaults.standard.set(data, forKey: Self.preferencesKey)
-        }
-    }
-}
-
-/// Symfonium-inspired customizable Home Dashboard.
+/// Symfonium-inspired Olien Player Home Dashboard matching the Traditional Chinese reference layout.
 public struct HomeDashboardView: View {
-    @State private var viewModel: HomeDashboardViewModel
-    @State private var isShowingCustomizeSheet = false
+    @Environment(AppEnvironment.self) private var env
 
-    private let database: AppDatabase
-    private let playerEngine: AudioPlayerEngine
-    private let artworkCache: ArtworkCache
+    public var onSelectAlbum: ((AlbumSummary) -> Void)?
+    public var onOpenAlbumsTab: (() -> Void)?
+    public var onOpenSongsTab: (() -> Void)?
+    public var onOpenQueueTab: (() -> Void)?
+    public var onOpenFolders: (() -> Void)?
+    public var onOpenSearch: (() -> Void)?
+    public var onOpenCast: (() -> Void)?
+    public var onOpenSettings: (() -> Void)?
+    public var onOpenAddSource: (() -> Void)?
 
-    @ScaledMetric(relativeTo: .body) private var cardArtworkSize: CGFloat = 148
+    @State private var recentlyAddedAlbums: [AlbumSummary] = []
+    @State private var continueTracks: [Track] = []
+    @State private var lastPlayedAlbums: [AlbumSummary] = []
+    @State private var rediscoverAlbums: [AlbumSummary] = []
+    @State private var favoriteTracks: [Track] = []
+    @State private var mostPlayedAlbums: [AlbumSummary] = []
+
+    @State private var isLoading = false
+    @State private var showRadioAlert = false
+    @State private var showFilterSheet = false
+    @State private var onlyFavoritesFilter = false
+    @State private var actionNotice: String?
 
     public init(
-        database: AppDatabase,
-        playerEngine: AudioPlayerEngine,
-        artworkCache: ArtworkCache = ArtworkCache()
+        onSelectAlbum: ((AlbumSummary) -> Void)? = nil,
+        onOpenAlbumsTab: (() -> Void)? = nil,
+        onOpenSongsTab: (() -> Void)? = nil,
+        onOpenQueueTab: (() -> Void)? = nil,
+        onOpenFolders: (() -> Void)? = nil,
+        onOpenSearch: (() -> Void)? = nil,
+        onOpenCast: (() -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil,
+        onOpenAddSource: (() -> Void)? = nil
     ) {
-        self.database = database
-        self.playerEngine = playerEngine
-        self.artworkCache = artworkCache
-        self._viewModel = State(initialValue: HomeDashboardViewModel(database: database))
+        self.onSelectAlbum = onSelectAlbum
+        self.onOpenAlbumsTab = onOpenAlbumsTab
+        self.onOpenSongsTab = onOpenSongsTab
+        self.onOpenQueueTab = onOpenQueueTab
+        self.onOpenFolders = onOpenFolders
+        self.onOpenSearch = onOpenSearch
+        self.onOpenCast = onOpenCast
+        self.onOpenSettings = onOpenSettings
+        self.onOpenAddSource = onOpenAddSource
+    }
+
+    private var hasAnyContent: Bool {
+        !recentlyAddedAlbums.isEmpty
+            || !continueTracks.isEmpty
+            || !lastPlayedAlbums.isEmpty
+            || !rediscoverAlbums.isEmpty
+            || !favoriteTracks.isEmpty
+            || !mostPlayedAlbums.isEmpty
+    }
+
+    private var activeScanningState: (name: String, state: ScanState)? {
+        for server in env.servers {
+            if let state = env.scanStates[server.id], state.isScanning {
+                return (server.name, state)
+            }
+        }
+        return nil
+    }
+
+    private var failedScanState: (id: UUID, name: String, message: String)? {
+        for server in env.servers {
+            if case let .failed(msg) = env.scanStates[server.id] {
+                return (server.id, server.name, msg)
+            }
+        }
+        return nil
     }
 
     public var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    if let errorMessage = viewModel.errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 16)
-                    }
-
-                    if viewModel.isLoading && isAllEmpty {
-                        ProgressView("Loading library...")
-                            .frame(maxWidth: .infinity, minHeight: 220)
-                    } else if isAllEmpty {
-                        emptyStateView
-                    } else {
-                        ForEach(viewModel.enabledSections) { section in
-                            sectionView(for: section)
-                        }
-                    }
-                }
-                .padding(.vertical, 16)
-                .padding(.bottom, 84)
-            }
-            .navigationTitle("Home")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        Button {
-                            Task { await viewModel.reshuffleRandomMix() }
-                        } label: {
-                            Image(systemName: "shuffle")
-                        }
-                        .accessibilityLabel("Reshuffle Random Mix")
-
-                        Button {
-                            isShowingCustomizeSheet = true
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                        }
-                        .accessibilityLabel("Customize Home sections")
-                    }
-                }
-            }
-            .refreshable {
-                await viewModel.loadDashboard()
-            }
-            .task {
-                await viewModel.loadDashboard()
-            }
-            .sheet(isPresented: $isShowingCustomizeSheet) {
-                HomeCustomizeSheet(viewModel: viewModel)
-            }
-        }
-    }
-
-    private var isAllEmpty: Bool {
-        viewModel.recentlyPlayed.isEmpty &&
-        viewModel.recentlyAddedAlbums.isEmpty &&
-        viewModel.mostPlayed.isEmpty &&
-        viewModel.randomMix.isEmpty
-    }
-
-    private var emptyStateView: some View {
-        ContentUnavailableView(
-            "Your Library Is Empty",
-            systemImage: "music.note.house",
-            description: Text("Add a Synology NAS or remote media server in Settings, or browse folders directly.")
-        )
-        .padding(.top, 48)
-    }
-
-    @ViewBuilder
-    private func sectionView(for section: HomeSectionKind) -> some View {
-        switch section {
-        case .recentlyPlayed:
-            if !viewModel.recentlyPlayed.isEmpty {
-                trackCarouselSection(
-                    title: section.title,
-                    systemImage: section.systemImage,
-                    tracks: viewModel.recentlyPlayed
-                )
-            }
-        case .recentlyAdded:
-            if !viewModel.recentlyAddedAlbums.isEmpty {
-                albumCarouselSection(
-                    title: section.title,
-                    systemImage: section.systemImage,
-                    albums: viewModel.recentlyAddedAlbums
-                )
-            }
-        case .mostPlayed:
-            if !viewModel.mostPlayed.isEmpty {
-                trackCarouselSection(
-                    title: section.title,
-                    systemImage: section.systemImage,
-                    tracks: viewModel.mostPlayed
-                )
-            }
-        case .randomMix:
-            if !viewModel.randomMix.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label(section.title, systemImage: section.systemImage)
-                            .font(.title3.weight(.bold))
-                        Spacer()
-                        Button("Play All") {
-                            Task { await playerEngine.play(tracks: viewModel.randomMix, startIndex: 0) }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                    }
-                    .padding(.horizontal, 16)
-
-                    trackCarousel(tracks: viewModel.randomMix)
-                }
-            }
-        }
-    }
-
-    private func trackCarouselSection(title: String, systemImage: String, tracks: [Track]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: systemImage)
-                .font(.title3.weight(.bold))
-                .padding(.horizontal, 16)
-
-            trackCarousel(tracks: tracks)
-        }
-    }
-
-    private func trackCarousel(tracks: [Track]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 14) {
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                    Button {
-                        Task { await playerEngine.play(tracks: tracks, startIndex: index) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            LibraryArtworkView(
-                                artworkHash: track.artworkHash,
-                                title: displayTitle(for: track),
-                                subtitle: displayArtist(for: track),
-                                artworkCache: artworkCache,
-                                size: cardArtworkSize,
-                                cornerRadius: 12
-                            )
-
-                            Text(displayTitle(for: track))
-                                .font(.subheadline.weight(.semibold))
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                TopActionBar(
+                    isFilterActive: onlyFavoritesFilter,
+                    onFilter: { showFilterSheet = true },
+                    onCast: onOpenCast,
+                    onSearch: onOpenSearch,
+                    onSettings: onOpenSettings
+                ) {
+                    HStack(spacing: 10) {
+                        OlienPandaLogo(size: 46)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("Olien Player")
+                                .font(.headline.weight(.bold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-
-                            Text(displayArtist(for: track))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-
-                            Text(track.formattedQualityBadge)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
-                        .frame(width: cardArtworkSize, alignment: .leading)
+                        .accessibilityElement(children: .combine)
                     }
-                    .buttonStyle(.plain)
+                }
+                .padding(.top, 2)
+
+                if let active = activeScanningState {
+                    scanningBanner(name: active.name, state: active.state)
+                } else if let failed = failedScanState {
+                    scanErrorBanner(serverID: failed.id, name: failed.name, message: failed.message)
+                }
+
+                if let notice = actionNotice {
+                    Text(notice)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(OlienPalette.primaryAccent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(OlienPalette.surface))
+                        .padding(.horizontal, 16)
+                        .transition(.opacity)
+                }
+
+                if env.servers.isEmpty && !hasAnyContent {
+                    emptyServerHeroCard
+                } else if !hasAnyContent && !isLoading {
+                    emptyLibraryCard
+                } else {
+                    if !filteredRecentlyAdded.isEmpty {
+                        recentlyAddedSection
+                    }
+
+                    quickActionsGrid
+
+                    if !continueTracks.isEmpty {
+                        continueListeningSection
+                    }
+
+                    if !lastPlayedAlbums.isEmpty {
+                        lastPlayedAlbumsSection
+                    }
+
+                    if !rediscoverAlbums.isEmpty {
+                        rediscoverAlbumsSection
+                    }
+
+                    if !favoriteTracks.isEmpty {
+                        favoriteSongsSection
+                    }
+
+                    if !mostPlayedAlbums.isEmpty {
+                        mostPlayedAlbumsSection
+                    }
+                }
+            }
+            .padding(.bottom, 24)
+        }
+        .background(OlienPalette.background.ignoresSafeArea())
+        .refreshable {
+            await loadData(forceRandomRefresh: true)
+        }
+        .task(id: env.libraryVersion) {
+            await loadData(forceRandomRefresh: rediscoverAlbums.isEmpty)
+        }
+        .alert("網路電台", isPresented: $showRadioAlert) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("網路電台串流功能將於後續版本推出。")
+        }
+        .confirmationDialog("首頁篩選", isPresented: $showFilterSheet, titleVisibility: .visible) {
+            Button(onlyFavoritesFilter ? "顯示所有項目" : "僅顯示含最愛的專輯") {
+                onlyFavoritesFilter.toggle()
+            }
+            Button("重新隨機探索專輯") {
+                Task { await refreshRediscover() }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    // MARK: - Filtered Collections
+
+    private var filteredRecentlyAdded: [AlbumSummary] {
+        if onlyFavoritesFilter {
+            return recentlyAddedAlbums.filter(\.hasFavoriteTrack)
+        }
+        return recentlyAddedAlbums
+    }
+
+    // MARK: - Empty States
+
+    private var emptyServerHeroCard: some View {
+        VStack(spacing: 18) {
+            OlienPandaLogo(size: 88)
+                .padding(.top, 8)
+
+            VStack(spacing: 6) {
+                Text("歡迎使用 Olien Player")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+
+                Text("尚未新增任何媒體源。連接您的 Synology NAS、WebDAV、SMB 或 FTP 伺服器，開始享受高音質音樂庫。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+            }
+            .padding(.horizontal, 8)
+
+            Button {
+                if let onOpenAddSource {
+                    onOpenAddSource()
+                } else {
+                    onOpenSettings?()
+                }
+            } label: {
+                Label("新增媒體源", systemImage: "plus.circle.fill")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
+                            .fill(OlienPalette.primaryAccent)
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: OlienRadius.sheet, style: .continuous)
+                .fill(OlienPalette.surfaceElevated)
+                .shadow(color: Color.black.opacity(0.06), radius: 12, x: 0, y: 4)
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 18)
+    }
+
+    private var emptyLibraryCard: some View {
+        VStack(spacing: 16) {
+            OlienPandaLogo(size: 68)
+            Text("媒體庫目前沒有音樂")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(.primary)
+            Text("已連結 \(env.servers.count) 個媒體源，請掃描資料夾以建立專輯與歌曲索引。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+            HStack(spacing: 12) {
+                Button {
+                    Task { await env.rescanAll() }
+                } label: {
+                    Label("立即掃描", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(OlienPalette.quickActionForeground)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(
+                            Capsule().fill(OlienPalette.quickActionFill)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    if let onOpenAddSource {
+                        onOpenAddSource()
+                    } else {
+                        onOpenSettings?()
+                    }
+                } label: {
+                    Text("管理媒體源")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(
+                            Capsule().fill(OlienPalette.surface)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: OlienRadius.sheet, style: .continuous)
+                .fill(OlienPalette.surfaceElevated)
+        )
+        .padding(.horizontal, 16)
+    }
+
+    // MARK: - Scan Status Banners
+
+    private func scanningBanner(name: String, state: ScanState) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("正在掃描 \(name)…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                if case let .scanning(done, total) = state {
+                    if let total, total > 0 {
+                        Text("已處理 \(done) / \(total) 首")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("已處理 \(done) 個項目")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
+                .fill(OlienPalette.surface)
+        )
+        .padding(.horizontal, 16)
+    }
+
+    private func scanErrorBanner(serverID: UUID, name: String, message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(OlienPalette.settingsAccent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(name) 掃描失敗")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(message)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Button("重試") {
+                Task { await env.rescan(serverID: serverID) }
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
+                .fill(OlienPalette.surface)
+        )
+        .padding(.horizontal, 16)
+    }
+
+    // MARK: - Sections (matching Symfonium screenshots)
+
+    private var recentlyAddedSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "最近新增的專輯", action: onOpenAlbumsTab)
+
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(filteredRecentlyAdded.prefix(8)) { album in
+                    AlbumCard(
+                        summary: album,
+                        style: .compact,
+                        showPlayButton: true,
+                        cornerRadius: OlienRadius.tile,
+                        onTap: {
+                            onSelectAlbum?(album)
+                        },
+                        onPlay: {
+                            playAlbum(album)
+                        }
+                    )
                 }
             }
             .padding(.horizontal, 16)
         }
     }
 
-    private func albumCarouselSection(title: String, systemImage: String, albums: [Album]) -> some View {
+    private var quickActionsGrid: some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12)
+        ]
+
+        return LazyVGrid(columns: columns, spacing: 10) {
+            quickActionButton(title: "歌曲混音", systemImage: "shuffle") {
+                Task {
+                    let tracks = await env.randomTracks(limit: 50)
+                    guard !tracks.isEmpty else {
+                        showNotice("尚無可播放的歌曲")
+                        return
+                    }
+                    await env.play(tracks: tracks, startIndex: 0)
+                }
+            }
+            quickActionButton(title: "專輯混音", systemImage: "record.circle") {
+                Task {
+                    let picks = await env.randomAlbums(limit: 1)
+                    if let album = picks.first {
+                        playAlbum(album)
+                    } else {
+                        showNotice("尚無可播放的專輯")
+                    }
+                }
+            }
+            quickActionButton(title: "時代混音", systemImage: "calendar") {
+                Task {
+                    let tracks = await fetchEraMix()
+                    guard !tracks.isEmpty else {
+                        showNotice("尚無可播放的歌曲")
+                        return
+                    }
+                    await env.play(tracks: tracks, startIndex: 0)
+                }
+            }
+            quickActionButton(title: "網路電台", systemImage: "radio") {
+                showRadioAlert = true
+            }
+            quickActionButton(title: "佇列", systemImage: "list.bullet.indent") {
+                onOpenQueueTab?()
+            }
+            quickActionButton(title: "媒體庫", systemImage: "music.note.list") {
+                if let onOpenFolders {
+                    onOpenFolders()
+                } else {
+                    onOpenAlbumsTab?()
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func quickActionButton(
+        title: String,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .background(
+                RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
+                    .fill(OlienPalette.quickActionFill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var continueListeningSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: systemImage)
-                .font(.title3.weight(.bold))
-                .padding(.horizontal, 16)
+            SectionHeader(title: "繼續收聽", action: onOpenSongsTab)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(albums) { album in
-                        Button {
-                            Task { await playAlbum(album) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                LibraryArtworkView(
-                                    artworkHash: album.artworkHash,
-                                    title: album.title.isEmpty ? "Unknown Album" : album.title,
-                                    subtitle: album.albumArtist.isEmpty ? "Unknown Artist" : album.albumArtist,
-                                    artworkCache: artworkCache,
-                                    size: cardArtworkSize,
-                                    cornerRadius: 12
-                                )
-
-                                Text(album.title.isEmpty ? "Unknown Album" : album.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-
-                                Text(album.albumArtist.isEmpty ? "Unknown Artist" : album.albumArtist)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                LazyHStack(spacing: 12) {
+                    ForEach(Array(continueTracks.prefix(10).enumerated()), id: \.element.id) { index, track in
+                        let prefix: String? = track.trackNumber.map { "\($0)" }
+                        ContinueListeningCard(
+                            track: track,
+                            subtitlePrefix: prefix,
+                            onTap: {
+                                Task { await env.play(tracks: continueTracks, startIndex: index) }
+                            },
+                            onPlay: {
+                                Task { await env.play(tracks: continueTracks, startIndex: index) }
                             }
-                            .frame(width: cardArtworkSize, alignment: .leading)
+                        )
+                        .containerRelativeFrame(.horizontal) { width, _ in
+                            max(240, min(320, width * 0.78))
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -433,128 +516,229 @@ public struct HomeDashboardView: View {
         }
     }
 
-    private func playAlbum(_ album: Album) async {
-        let albumID = album.id.uuidString
-        let tracks = (try? await database.dbWriter.read { db in
-            try Track.fetchAll(
-                db,
-                sql: """
-                    SELECT * FROM tracks
-                    WHERE album_id = ?
-                    ORDER BY COALESCE(disc_number, 1), COALESCE(track_number, 0), title
-                    """,
-                arguments: [albumID]
-            )
-        }) ?? []
-        if !tracks.isEmpty {
-            await playerEngine.play(tracks: tracks, startIndex: 0)
-        }
-    }
+    private var lastPlayedAlbumsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "上次播放的專輯", action: onOpenAlbumsTab)
 
-    private func displayTitle(for track: Track) -> String {
-        let trimmed = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Unknown Track" : trimmed
-    }
-
-    private func displayArtist(for track: Track) -> String {
-        let trimmed = track.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Unknown Artist" : trimmed
-    }
-}
-
-private struct HomeCustomizeSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Bindable var viewModel: HomeDashboardViewModel
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Visible Sections & Order") {
-                    ForEach($viewModel.sectionPreferences) { $pref in
-                        Toggle(isOn: $pref.isEnabled) {
-                            Label(pref.kind.title, systemImage: pref.kind.systemImage)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(lastPlayedAlbums.prefix(12)) { album in
+                        AlbumCard(
+                            summary: album,
+                            style: .standard,
+                            showPlayButton: true,
+                            cornerRadius: OlienRadius.tile,
+                            onTap: { onSelectAlbum?(album) },
+                            onPlay: { playAlbum(album) }
+                        )
+                        .containerRelativeFrame(.horizontal) { width, _ in
+                            max(118, (width - 56) / 2.55)
                         }
                     }
-                    .onMove(perform: viewModel.moveSections)
                 }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
 
-                Section {
-                    Button("Reset to Default", role: .destructive) {
-                        viewModel.resetPreferences()
+    private var rediscoverAlbumsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "重新探索專輯") {
+                Task { await refreshRediscover() }
+            }
+
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(rediscoverAlbums.prefix(6)) { album in
+                    AlbumCard(
+                        summary: album,
+                        style: .compact,
+                        showPlayButton: false,
+                        cornerRadius: OlienRadius.tile,
+                        onTap: { onSelectAlbum?(album) },
+                        onPlay: { playAlbum(album) }
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var favoriteSongsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "最愛的歌曲", action: onOpenSongsTab)
+
+            VStack(spacing: 4) {
+                ForEach(Array(favoriteTracks.prefix(6).enumerated()), id: \.element.id) { index, track in
+                    HStack(spacing: 4) {
+                        TrackListRow(
+                            track: track,
+                            showFavoriteHeart: true,
+                            trailingPadding: 4,
+                            onTap: {
+                                Task { await env.play(tracks: favoriteTracks, startIndex: index) }
+                            },
+                            onToggleFavorite: {
+                                Task {
+                                    _ = await env.toggleFavorite(for: track)
+                                    favoriteTracks = await env.favoriteTracks(limit: 12)
+                                }
+                            },
+                            onMenu: nil
+                        )
+
+                        Menu {
+                            Button("立即播放", systemImage: "play.fill") {
+                                Task { await env.play(tracks: favoriteTracks, startIndex: index) }
+                            }
+                            Button("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                                env.playNext(track)
+                                showNotice("已加入下一首播放")
+                            }
+                            Button("加入佇列", systemImage: "text.badge.plus") {
+                                env.enqueue([track])
+                                showNotice("已加入佇列")
+                            }
+                            Button("取消最愛", systemImage: "heart.slash") {
+                                Task {
+                                    _ = await env.toggleFavorite(for: track)
+                                    favoriteTracks = await env.favoriteTracks(limit: 12)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .rotationEffect(.degrees(90))
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .padding(.trailing, 8)
+                        .accessibilityLabel("更多選項")
                     }
                 }
             }
-            .environment(\.editMode, .constant(.active))
-            .navigationTitle("Customize Home")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+        }
+    }
+
+    private var mostPlayedAlbumsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "最常播放的專輯", action: onOpenAlbumsTab)
+
+            VStack(spacing: 4) {
+                ForEach(mostPlayedAlbums.prefix(6)) { album in
+                    HStack(spacing: 4) {
+                        AlbumCard(
+                            summary: album,
+                            style: .row,
+                            showPlayButton: false,
+                            rowTrailingPadding: 4,
+                            onTap: { onSelectAlbum?(album) },
+                            onPlay: { playAlbum(album) },
+                            onMenu: nil
+                        )
+
+                        Menu {
+                            Button("播放專輯", systemImage: "play.fill") {
+                                playAlbum(album)
+                            }
+                            Button("加入佇列", systemImage: "text.badge.plus") {
+                                Task {
+                                    let tracks = await env.tracks(inAlbum: album.id)
+                                    env.enqueue(tracks)
+                                    showNotice("已加入 \(tracks.count) 首歌曲至佇列")
+                                }
+                            }
+                            Button("檢視專輯", systemImage: "record.circle") {
+                                onSelectAlbum?(album)
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .rotationEffect(.degrees(90))
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .padding(.trailing, 8)
+                        .accessibilityLabel("更多選項")
+                    }
                 }
             }
         }
     }
-}
 
-/// Shared asynchronous artwork loader with monogram fallback (never decodes images on `@MainActor`).
-struct LibraryArtworkView: View {
-    let artworkHash: String?
-    let title: String
-    let subtitle: String
-    let artworkCache: ArtworkCache
-    let size: CGFloat
-    let cornerRadius: CGFloat
+    // MARK: - Data & Actions
 
-    @State private var image: UIImage?
+    private func loadData(forceRandomRefresh: Bool) async {
+        isLoading = true
+        async let recentAdded = env.recentlyAddedAlbums(limit: 8)
+        async let lastPlayed = env.lastPlayedAlbums(limit: 12)
+        async let mostPlayed = env.mostPlayedAlbums(limit: 8)
+        async let favorites = env.favoriteTracks(limit: 12)
+        async let recentSongs = env.songs(sort: .playCount, ascending: false, limit: 12)
 
-    var body: some View {
-        ZStack {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                let monogram = ArtworkCache.monogram(for: title, artist: subtitle)
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(hexString: monogram.backgroundColorHex) ?? Color(.tertiarySystemFill))
-                    .overlay {
-                        Text(monogram.initials)
-                            .font(.system(size: max(14, size * 0.28), weight: .bold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.92))
-                    }
+        let added = await recentAdded
+        let played = await lastPlayed
+        let top = await mostPlayed
+        let favs = await favorites
+        let songs = await recentSongs
+
+        recentlyAddedAlbums = added
+        lastPlayedAlbums = played
+        mostPlayedAlbums = top
+        favoriteTracks = favs
+        continueTracks = songs.filter { $0.lastPlayedAt != nil }
+        if continueTracks.isEmpty {
+            continueTracks = Array(songs.prefix(8))
+        }
+
+        if forceRandomRefresh || rediscoverAlbums.isEmpty {
+            rediscoverAlbums = await env.randomAlbums(limit: 6)
+        }
+        isLoading = false
+    }
+
+    private func refreshRediscover() async {
+        rediscoverAlbums = await env.randomAlbums(limit: 6)
+    }
+
+    private func playAlbum(_ album: AlbumSummary) {
+        Task {
+            let tracks = await env.tracks(inAlbum: album.id)
+            guard !tracks.isEmpty else {
+                showNotice("此專輯目前沒有歌曲")
+                return
+            }
+            await env.play(tracks: tracks, startIndex: 0)
+        }
+    }
+
+    private func fetchEraMix() async -> [Track] {
+        let all = await env.randomTracks(limit: 120)
+        let years = Array(Set(all.compactMap { $0.year }.filter { $0 >= 1950 }))
+        guard let targetYear = years.randomElement() else {
+            return Array(all.prefix(40))
+        }
+        let decadeStart = (targetYear / 10) * 10
+        let eraTracks = all.filter {
+            guard let y = $0.year else { return false }
+            return y >= decadeStart && y < decadeStart + 10
+        }
+        if eraTracks.isEmpty {
+            return Array(all.prefix(40))
+        }
+        showNotice("時代混音：\(decadeStart)s")
+        return eraTracks
+    }
+
+    private func showNotice(_ message: String) {
+        withAnimation { actionNotice = message }
+        Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            if actionNotice == message {
+                withAnimation { actionNotice = nil }
             }
         }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: artworkHash) {
-            await loadArtwork()
-        }
-    }
-
-    private func loadArtwork() async {
-        guard let artworkHash, !artworkHash.isEmpty else {
-            image = nil
-            return
-        }
-        guard let url = await artworkCache.cachedArtworkURL(albumHash: artworkHash, size: .grid300) else {
-            image = nil
-            return
-        }
-        let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return UIImage(data: data)
-        }.value
-        image = decoded
-    }
-}
-
-private extension Color {
-    init?(hexString: String) {
-        let cleaned = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        guard cleaned.count == 6, let intVal = UInt64(cleaned, radix: 16) else { return nil }
-        let r = Double((intVal >> 16) & 0xFF) / 255.0
-        let g = Double((intVal >> 8) & 0xFF) / 255.0
-        let b = Double(intVal & 0xFF) / 255.0
-        self.init(red: r, green: g, blue: b)
     }
 }

@@ -1,0 +1,473 @@
+import AudioEngine
+import Core
+import Indexer
+import SwiftUI
+
+/// Formatting helpers shared across Library tabs and detail screens.
+public enum LibraryFormatters {
+    /// Formats a track duration as `mm:ss` or `h:mm:ss`.
+    public static func trackDuration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
+    }
+
+    /// Formats a total collection duration in Traditional Chinese (e.g., `1 小時 24 分鐘` or `42 分鐘`).
+    public static func totalDuration(_ seconds: TimeInterval) -> String {
+        let totalMinutes = max(0, Int((seconds / 60.0).rounded()))
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours > 0 && minutes > 0 {
+            return "\(hours) 小時 \(minutes) 分鐘"
+        } else if hours > 0 {
+            return "\(hours) 小時"
+        } else if minutes > 0 {
+            return "\(minutes) 分鐘"
+        } else {
+            return "\(max(0, Int(seconds.rounded()))) 秒"
+        }
+    }
+
+    public static func safeTrackTitle(_ track: Track) -> String {
+        let trimmed = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知歌曲" : trimmed
+    }
+
+    public static func safeArtistName(_ track: Track) -> String {
+        let trimmed = track.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知演出者" : trimmed
+    }
+
+    public static func safeAlbumTitle(_ title: String?) -> String {
+        let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知專輯" : trimmed
+    }
+
+    public static func safeAlbumArtist(_ artist: String?) -> String {
+        let trimmed = (artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知演出者" : trimmed
+    }
+}
+
+/// Typed navigation destinations inside Library `NavigationStack` containers.
+public enum LibraryNavDestination: Hashable, Sendable {
+    case album(AlbumSummary)
+    case artist(ArtistSummary)
+    case folders
+}
+
+/// Five-icon action bar matching the Symfonium `所有專輯` screenshot:
+/// Play all, Shuffle, Play next, Add to queue, Mix.
+public struct LibraryActionRow: View {
+    public var isDisabled: Bool
+    public var onPlayAll: () -> Void
+    public var onShuffle: () -> Void
+    public var onPlayNext: () -> Void
+    public var onAddToQueue: () -> Void
+    public var onMix: () -> Void
+
+    public init(
+        isDisabled: Bool = false,
+        onPlayAll: @escaping () -> Void,
+        onShuffle: @escaping () -> Void,
+        onPlayNext: @escaping () -> Void,
+        onAddToQueue: @escaping () -> Void,
+        onMix: @escaping () -> Void
+    ) {
+        self.isDisabled = isDisabled
+        self.onPlayAll = onPlayAll
+        self.onShuffle = onShuffle
+        self.onPlayNext = onPlayNext
+        self.onAddToQueue = onAddToQueue
+        self.onMix = onMix
+    }
+
+    public var body: some View {
+        HStack(spacing: 0) {
+            actionIcon("play.circle", label: "全部播放", action: onPlayAll)
+            actionIcon("shuffle", label: "隨機播放", action: onShuffle)
+            actionIcon("text.line.first.and.arrowtriangle.forward", label: "下一首播放", action: onPlayNext)
+            actionIcon("text.line.last.and.arrowtriangle.forward", label: "加入佇列", action: onAddToQueue)
+            actionIcon("wand.and.stars", label: "混音播放", action: onMix)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .opacity(isDisabled ? 0.38 : 1.0)
+        .allowsHitTesting(!isDisabled)
+    }
+
+    private func actionIcon(
+        _ systemImage: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(.primary.opacity(0.85))
+                .frame(maxWidth: .infinity, minHeight: 42)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Action bar displayed when multi-select mode is active in Library views.
+public struct LibraryMultiSelectBar: View {
+    public let selectedCount: Int
+    public var onSelectAll: () -> Void
+    public var onPlay: () -> Void
+    public var onPlayNext: () -> Void
+    public var onAddToQueue: () -> Void
+    public var onCancel: () -> Void
+
+    public init(
+        selectedCount: Int,
+        onSelectAll: @escaping () -> Void,
+        onPlay: @escaping () -> Void,
+        onPlayNext: @escaping () -> Void,
+        onAddToQueue: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.selectedCount = selectedCount
+        self.onSelectAll = onSelectAll
+        self.onPlay = onPlay
+        self.onPlayNext = onPlayNext
+        self.onAddToQueue = onAddToQueue
+        self.onCancel = onCancel
+    }
+
+    public var body: some View {
+        HStack(spacing: 10) {
+            Text("已選 \(selectedCount) 項")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button("全選", action: onSelectAll)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(OlienPalette.primaryAccent)
+
+            iconButton("play.fill", label: "播放已選項目", action: onPlay)
+            iconButton("text.line.first.and.arrowtriangle.forward", label: "下一首播放", action: onPlayNext)
+            iconButton("text.line.last.and.arrowtriangle.forward", label: "加入佇列", action: onAddToQueue)
+
+            Button("完成", action: onCancel)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(OlienPalette.primaryAccent)
+                .padding(.leading, 4)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
+                .fill(OlienPalette.surface)
+        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+    }
+
+    private func iconButton(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(selectedCount > 0 ? OlienPalette.primaryAccent : Color.secondary.opacity(0.5))
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(selectedCount == 0)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Reusable song row displaying thumbnail, metadata, duration, heart button, and overflow menu.
+public struct LibraryTrackRow: View {
+    public let track: Track
+    public let artworkHash: String
+    public var trackNumber: Int?
+    public var showArtwork: Bool
+    public var showAlbumInSubtitle: Bool
+    public var showQualityBadge: Bool
+    public var isCurrentlyPlaying: Bool
+    public var isMultiSelecting: Bool
+    public var isSelected: Bool
+    public var onTap: () -> Void
+    public var onToggleFavorite: () -> Void
+    public var onPlayNext: () -> Void
+    public var onAddToQueue: () -> Void
+    public var onGoToAlbum: (() -> Void)?
+    public var onGoToArtist: (() -> Void)?
+
+    public init(
+        track: Track,
+        artworkHash: String,
+        trackNumber: Int? = nil,
+        showArtwork: Bool = true,
+        showAlbumInSubtitle: Bool = true,
+        showQualityBadge: Bool = false,
+        isCurrentlyPlaying: Bool = false,
+        isMultiSelecting: Bool = false,
+        isSelected: Bool = false,
+        onTap: @escaping () -> Void,
+        onToggleFavorite: @escaping () -> Void,
+        onPlayNext: @escaping () -> Void,
+        onAddToQueue: @escaping () -> Void,
+        onGoToAlbum: (() -> Void)? = nil,
+        onGoToArtist: (() -> Void)? = nil
+    ) {
+        self.track = track
+        self.artworkHash = artworkHash
+        self.trackNumber = trackNumber
+        self.showArtwork = showArtwork
+        self.showAlbumInSubtitle = showAlbumInSubtitle
+        self.showQualityBadge = showQualityBadge
+        self.isCurrentlyPlaying = isCurrentlyPlaying
+        self.isMultiSelecting = isMultiSelecting
+        self.isSelected = isSelected
+        self.onTap = onTap
+        self.onToggleFavorite = onToggleFavorite
+        self.onPlayNext = onPlayNext
+        self.onAddToQueue = onAddToQueue
+        self.onGoToAlbum = onGoToAlbum
+        self.onGoToArtist = onGoToArtist
+    }
+
+    public var body: some View {
+        HStack(spacing: 12) {
+            if isMultiSelecting {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(isSelected ? OlienPalette.primaryAccent : .secondary)
+                    .frame(width: 24)
+            }
+
+            if showArtwork {
+                ZStack {
+                    ArtworkImageView(
+                        artworkHash: artworkHash,
+                        fallbackTitle: track.albumTitle ?? track.title,
+                        size: .grid300,
+                        cornerRadius: OlienRadius.small
+                    )
+                    .frame(width: 50, height: 50)
+
+                    if isCurrentlyPlaying {
+                        RoundedRectangle(cornerRadius: OlienRadius.small, style: .continuous)
+                            .fill(Color.black.opacity(0.38))
+                            .frame(width: 50, height: 50)
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+            } else if let trackNumber {
+                Group {
+                    if isCurrentlyPlaying {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(OlienPalette.primaryAccent)
+                    } else {
+                        Text("\(trackNumber)")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 26, alignment: .center)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(LibraryFormatters.safeTrackTitle(track))
+                    .font(.body.weight(isCurrentlyPlaying ? .semibold : .medium))
+                    .foregroundStyle(isCurrentlyPlaying ? OlienPalette.primaryAccent : .primary)
+                    .lineLimit(1)
+
+                HStack(spacing: 5) {
+                    Text(subtitleText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    if track.isOfflineAvailable {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    }
+                }
+
+                if showQualityBadge {
+                    Text(track.formattedQualityBadge)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(OlienPalette.surface, in: Capsule())
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            if !isMultiSelecting {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(LibraryFormatters.trackDuration(track.duration))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    Button(action: onToggleFavorite) {
+                        Image(systemName: track.isFavorite ? "heart.fill" : "heart")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(track.isFavorite ? OlienPalette.favoriteTint : Color.secondary.opacity(0.6))
+                            .frame(width: 24, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(track.isFavorite ? "取消最愛" : "加入最愛")
+                }
+
+                Menu {
+                    Button {
+                        onTap()
+                    } label: {
+                        Label("立即播放", systemImage: "play.fill")
+                    }
+                    Button(action: onPlayNext) {
+                        Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+                    }
+                    Button(action: onAddToQueue) {
+                        Label("加入佇列", systemImage: "text.line.last.and.arrowtriangle.forward")
+                    }
+                    Button(action: onToggleFavorite) {
+                        Label(
+                            track.isFavorite ? "取消最愛" : "加入最愛",
+                            systemImage: track.isFavorite ? "heart.slash" : "heart"
+                        )
+                    }
+                    if let onGoToAlbum {
+                        Divider()
+                        Button(action: onGoToAlbum) {
+                            Label("前往專輯", systemImage: "record.circle")
+                        }
+                    }
+                    if let onGoToArtist {
+                        Button(action: onGoToArtist) {
+                            Label("前往演出者", systemImage: "person")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .rotationEffect(.degrees(90))
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("更多選項")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(
+            isSelected
+                ? OlienPalette.tabSelectedPill.opacity(0.55)
+                : (isCurrentlyPlaying ? OlienPalette.surface.opacity(0.55) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+    }
+
+    private var subtitleText: String {
+        let artist = LibraryFormatters.safeArtistName(track)
+        if showAlbumInSubtitle, let album = track.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty {
+            return "\(artist) • \(album)"
+        }
+        return artist
+    }
+}
+
+/// Consistent subtle toast banner shown after queueing/shuffle actions.
+public struct LibraryToastBanner: View {
+    public let message: String
+
+    public init(message: String) {
+        self.message = message
+    }
+
+    public var body: some View {
+        Text(message)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color.black.opacity(0.82), in: Capsule())
+            .shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 4)
+            .padding(.bottom, 118)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+/// Clean empty-state card styled with Olien Player palette.
+public struct LibraryEmptyStateView: View {
+    public let systemImage: String
+    public let title: String
+    public let message: String
+    public var buttonTitle: String?
+    public var action: (() -> Void)?
+
+    public init(
+        systemImage: String,
+        title: String,
+        message: String,
+        buttonTitle: String? = nil,
+        action: (() -> Void)? = nil
+    ) {
+        self.systemImage = systemImage
+        self.title = title
+        self.message = message
+        self.buttonTitle = buttonTitle
+        self.action = action
+    }
+
+    public var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: systemImage)
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(OlienPalette.primaryAccent.opacity(0.75))
+                .frame(width: 72, height: 72)
+                .background(Circle().fill(OlienPalette.surface))
+
+            Text(title)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(.primary)
+
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+
+            if let buttonTitle, let action {
+                Button(action: action) {
+                    Text(buttonTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(OlienPalette.quickActionForeground)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(OlienPalette.quickActionFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 48)
+    }
+}

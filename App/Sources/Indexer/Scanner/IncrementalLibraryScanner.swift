@@ -180,6 +180,9 @@ public struct IncrementalScanResult: Sendable, Equatable {
     }
 }
 
+/// Progress callback emitted by `IncrementalLibraryScanner` (`done` tracks processed, `total` if discovery finished).
+public typealias ScanProgressHandler = @Sendable (_ done: Int, _ total: Int?) -> Void
+
 /// Actor that incrementally scans a remote `ServerProfile` into `AppDatabase`,
 /// enforcing Synology exclusion rules and protocol-specific concurrency caps.
 public actor IncrementalLibraryScanner {
@@ -188,6 +191,7 @@ public actor IncrementalLibraryScanner {
     private let database: AppDatabase
     private let tagReader: any AudioTagReading
     private let exclusionFilter: SynologyExclusionFilter
+    private let onProgress: ScanProgressHandler?
 
     /// Effective concurrency cap (`<= 4` for WebDAV/SMB, `<= 2` for FTP).
     public nonisolated let maxConcurrentRequests: Int
@@ -195,13 +199,15 @@ public actor IncrementalLibraryScanner {
     public init(
         provider: any RemoteMediaProvider,
         database: AppDatabase,
-        tagReader: any AudioTagReading = FilenameFallbackTagReader()
+        tagReader: any AudioTagReading = FilenameFallbackTagReader(),
+        onProgress: ScanProgressHandler? = nil
     ) {
         self.init(
             profile: provider.profile,
             source: RemoteMediaProviderScanAdapter(provider: provider),
             database: database,
-            tagReader: tagReader
+            tagReader: tagReader,
+            onProgress: onProgress
         )
     }
 
@@ -209,12 +215,14 @@ public actor IncrementalLibraryScanner {
         profile: ServerProfile,
         source: any RemoteScanSource,
         database: AppDatabase,
-        tagReader: any AudioTagReading = FilenameFallbackTagReader()
+        tagReader: any AudioTagReading = FilenameFallbackTagReader(),
+        onProgress: ScanProgressHandler? = nil
     ) {
         self.profile = profile
         self.source = source
         self.database = database
         self.tagReader = tagReader
+        self.onProgress = onProgress
         self.exclusionFilter = SynologyExclusionFilter(excludedPatterns: profile.ignoredDirectoryPatterns)
         self.maxConcurrentRequests = min(
             max(1, profile.maxConcurrentConnections),
@@ -222,14 +230,21 @@ public actor IncrementalLibraryScanner {
         )
     }
 
-    /// Performs an incremental scan from `profile.basePath`:
+    /// Performs an incremental scan across all `profile.effectiveLibraryFolders`:
     /// 1. Recursively lists non-excluded directories (throttled to `maxConcurrentRequests`).
     /// 2. Diffs `remote_etag` / `modified_at` + `file_size` against `AppDatabase`.
     /// 3. Reads header tags only for added or modified tracks (throttled to `maxConcurrentRequests`).
     /// 4. Inserts added, updates modified, skips unchanged, and prunes deleted tracks.
+    /// 5. Aggregates `artists` and `albums` rows and links `artist_id` / `album_id` on every track.
     public func scan() async throws -> IncrementalScanResult {
         let start = Date()
-        let rootPath = RemotePathUtilities.normalizePath(profile.basePath)
+        let folderRoots = profile.effectiveLibraryFolders.map {
+            RemotePathUtilities.normalizePath($0.path)
+        }
+        var uniqueRoots: [String] = []
+        for root in folderRoots where !uniqueRoots.contains(root) {
+            uniqueRoots.append(root)
+        }
 
         // 1. Load existing tracks for this server indexed by normalized filePath.
         let existingTracks: [Track] = try await database.dbWriter.read { db in
@@ -243,19 +258,40 @@ public actor IncrementalLibraryScanner {
             existingByPath[RemotePathUtilities.normalizePath(track.filePath)] = track
         }
 
-        // 2. Recursively discover audio files with bounded concurrency.
-        let discovery = try await discoverAudioFiles(rootPath: rootPath)
+        // 2. Recursively discover audio files across all configured library folders.
+        var allAudioFiles: [RemoteScanEntry] = []
         var discoveredByPath: [String: RemoteScanEntry] = [:]
-        discoveredByPath.reserveCapacity(discovery.audioFiles.count)
-        for entry in discovery.audioFiles {
-            discoveredByPath[entry.path] = entry
+        var discoveryFailedPaths: [String] = []
+        var lastDiscoveryError: Error?
+        var succeededRoots = 0
+
+        for rootPath in uniqueRoots {
+            do {
+                let discovery = try await discoverAudioFiles(rootPath: rootPath)
+                succeededRoots += 1
+                discoveryFailedPaths.append(contentsOf: discovery.failedPaths)
+                for entry in discovery.audioFiles {
+                    if discoveredByPath[entry.path] == nil {
+                        discoveredByPath[entry.path] = entry
+                        allAudioFiles.append(entry)
+                    }
+                }
+            } catch {
+                lastDiscoveryError = error
+                discoveryFailedPaths.append(rootPath)
+            }
+        }
+
+        // If every configured root failed, surface the error to caller.
+        if succeededRoots == 0, let lastDiscoveryError {
+            throw lastDiscoveryError
         }
 
         // 3. Diff against existing DB records.
         var toFetch: [(entry: RemoteScanEntry, existing: Track?)] = []
         var skippedCount = 0
 
-        for entry in discovery.audioFiles {
+        for entry in allAudioFiles {
             if let existing = existingByPath[entry.path] {
                 if Self.isUnchanged(existing: existing, remote: entry) {
                     skippedCount += 1
@@ -273,12 +309,14 @@ public actor IncrementalLibraryScanner {
             return discoveredByPath[normalized] == nil
         }
 
+        onProgress?(0, toFetch.count)
+
         // 4. Fetch header-only tags for added/modified tracks with bounded concurrency.
-        let fetched = await fetchTagsConcurrently(items: toFetch)
+        let fetched = await fetchTagsConcurrently(items: toFetch, progressHandler: onProgress)
 
         var addedTracks: [Track] = []
         var updatedTracks: [Track] = []
-        var failedPaths = discovery.failedPaths
+        var failedPaths = discoveryFailedPaths
 
         for item in fetched {
             switch item {
@@ -291,7 +329,7 @@ public actor IncrementalLibraryScanner {
             }
         }
 
-        // 5. Persist changes atomically in GRDB.
+        // 5. Persist track changes atomically and rebuild album/artist aggregates.
         let addedSnapshot = addedTracks
         let updatedSnapshot = updatedTracks
         try await database.dbWriter.write { db in
@@ -304,7 +342,10 @@ public actor IncrementalLibraryScanner {
             for track in deletedTracks {
                 try track.delete(db)
             }
+            try Self.rebuildAlbumsAndArtists(in: db)
         }
+
+        onProgress?(toFetch.count, toFetch.count)
 
         return IncrementalScanResult(
             addedCount: addedTracks.count,
@@ -314,6 +355,213 @@ public actor IncrementalLibraryScanner {
             failedPaths: failedPaths,
             duration: Date().timeIntervalSince(start)
         )
+    }
+
+    // MARK: - Album & Artist Aggregation
+
+    /// Recomputes `artists` and `albums` rows from all indexed `tracks` and updates foreign keys
+    /// (`artist_id`, `album_id`, `artwork_hash`), preserving existing album/artist IDs whenever possible.
+    public static func rebuildAlbumsAndArtists(in db: Database) throws {
+        let allTracks = try Track.fetchAll(db)
+        let existingArtists = try Artist.fetchAll(db)
+        let existingAlbums = try Album.fetchAll(db)
+
+        var artistIDByKey: [String: UUID] = [:]
+        for artist in existingArtists {
+            let key = normalizeGroupKey(artist.name)
+            artistIDByKey[key] = artist.id
+        }
+
+        var albumByKey: [String: Album] = [:]
+        for album in existingAlbums {
+            let key = albumGroupKey(title: album.title, albumArtist: album.albumArtist)
+            albumByKey[key] = album
+        }
+
+        struct ArtistAgg {
+            var id: UUID
+            var name: String
+            var isAlbumArtist: Bool
+            var albumKeys: Set<String>
+            var trackCount: Int
+            var artworkHash: String?
+        }
+
+        struct AlbumAgg {
+            var id: UUID
+            var title: String
+            var albumArtist: String
+            var artistID: UUID
+            var year: Int?
+            var genre: String?
+            var trackCount: Int
+            var totalDuration: TimeInterval
+            var artworkHash: String?
+            var addedAt: Date
+        }
+
+        var artistAggs: [String: ArtistAgg] = [:]
+        var albumAggs: [String: AlbumAgg] = [:]
+        var trackLinks: [(trackID: String, albumID: UUID, artistID: UUID, artworkHash: String)] = []
+
+        for track in allTracks {
+            let artistDisplay = normalizedNonEmpty(track.albumArtistName)
+                ?? normalizedNonEmpty(track.artistName)
+                ?? "Unknown Artist"
+            let trackArtistDisplay = normalizedNonEmpty(track.artistName) ?? artistDisplay
+            let albumDisplay = normalizedNonEmpty(track.albumTitle) ?? inferredAlbumTitle(from: track.filePath)
+
+            let artistKey = normalizeGroupKey(artistDisplay)
+            let artistID = artistIDByKey[artistKey] ?? UUID()
+            artistIDByKey[artistKey] = artistID
+
+            let artHash = normalizedNonEmpty(track.artworkHash)
+                ?? ArtworkCache.albumHash(albumTitle: albumDisplay, albumArtist: artistDisplay)
+
+            let albumKey = albumGroupKey(title: albumDisplay, albumArtist: artistDisplay)
+            var albumAgg = albumAggs[albumKey] ?? {
+                let existing = albumByKey[albumKey]
+                return AlbumAgg(
+                    id: existing?.id ?? UUID(),
+                    title: albumDisplay,
+                    albumArtist: artistDisplay,
+                    artistID: artistID,
+                    year: track.year ?? existing?.year,
+                    genre: normalizedNonEmpty(track.genre) ?? existing?.genre,
+                    trackCount: 0,
+                    totalDuration: 0,
+                    artworkHash: existing?.artworkHash ?? artHash,
+                    addedAt: existing?.addedAt ?? track.addedAt
+                )
+            }()
+
+            albumAgg.trackCount += 1
+            albumAgg.totalDuration += max(0, track.duration)
+            if albumAgg.year == nil { albumAgg.year = track.year }
+            if albumAgg.genre == nil { albumAgg.genre = normalizedNonEmpty(track.genre) }
+            if albumAgg.artworkHash == nil { albumAgg.artworkHash = artHash }
+            if track.addedAt < albumAgg.addedAt { albumAgg.addedAt = track.addedAt }
+            albumAggs[albumKey] = albumAgg
+
+            var artistAgg = artistAggs[artistKey] ?? ArtistAgg(
+                id: artistID,
+                name: artistDisplay,
+                isAlbumArtist: true,
+                albumKeys: [],
+                trackCount: 0,
+                artworkHash: artHash
+            )
+            artistAgg.albumKeys.insert(albumKey)
+            artistAgg.trackCount += 1
+            if artistAgg.artworkHash == nil { artistAgg.artworkHash = artHash }
+            artistAggs[artistKey] = artistAgg
+
+            // Track-specific artist if different from album artist.
+            let trackArtistKey = normalizeGroupKey(trackArtistDisplay)
+            let resolvedTrackArtistID: UUID
+            if trackArtistKey != artistKey {
+                let tid = artistIDByKey[trackArtistKey] ?? UUID()
+                artistIDByKey[trackArtistKey] = tid
+                var tAgg = artistAggs[trackArtistKey] ?? ArtistAgg(
+                    id: tid,
+                    name: trackArtistDisplay,
+                    isAlbumArtist: false,
+                    albumKeys: [],
+                    trackCount: 0,
+                    artworkHash: artHash
+                )
+                tAgg.albumKeys.insert(albumKey)
+                tAgg.trackCount += 1
+                if tAgg.artworkHash == nil { tAgg.artworkHash = artHash }
+                artistAggs[trackArtistKey] = tAgg
+                resolvedTrackArtistID = tid
+            } else {
+                resolvedTrackArtistID = artistID
+            }
+
+            trackLinks.append((
+                trackID: track.id.uuidString,
+                albumID: albumAgg.id,
+                artistID: resolvedTrackArtistID,
+                artworkHash: albumAgg.artworkHash ?? artHash
+            ))
+        }
+
+        // Upsert artists and remove stale ones.
+        let validArtistIDs = Set(artistAggs.values.map { $0.id.uuidString })
+        for agg in artistAggs.values {
+            let record = Artist(
+                id: agg.id,
+                name: agg.name,
+                sortName: agg.name,
+                isAlbumArtist: agg.isAlbumArtist,
+                albumCount: agg.albumKeys.count,
+                trackCount: agg.trackCount,
+                artworkHash: agg.artworkHash
+            )
+            try record.save(db)
+        }
+
+        // Upsert albums and remove stale ones.
+        let validAlbumIDs = Set(albumAggs.values.map { $0.id.uuidString })
+        for agg in albumAggs.values {
+            let record = Album(
+                id: agg.id,
+                title: agg.title,
+                albumArtist: agg.albumArtist,
+                artistID: agg.artistID,
+                year: agg.year,
+                genre: agg.genre,
+                trackCount: agg.trackCount,
+                totalDuration: agg.totalDuration,
+                artworkHash: agg.artworkHash,
+                addedAt: agg.addedAt
+            )
+            try record.save(db)
+        }
+
+        // Update tracks' foreign keys and artwork hash.
+        for link in trackLinks {
+            try db.execute(
+                sql: "UPDATE tracks SET album_id = ?, artist_id = ?, artwork_hash = ? WHERE id = ?",
+                arguments: [link.albumID.uuidString, link.artistID.uuidString, link.artworkHash, link.trackID]
+            )
+        }
+
+        // Delete orphaned albums and artists.
+        for album in existingAlbums where !validAlbumIDs.contains(album.id.uuidString) {
+            try db.execute(sql: "DELETE FROM albums WHERE id = ?", arguments: [album.id.uuidString])
+        }
+        for artist in existingArtists where !validArtistIDs.contains(artist.id.uuidString) {
+            try db.execute(sql: "DELETE FROM artists WHERE id = ?", arguments: [artist.id.uuidString])
+        }
+    }
+
+    private static func normalizeGroupKey(_ raw: String) -> String {
+        raw.precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    private static func albumGroupKey(title: String, albumArtist: String) -> String {
+        "\(normalizeGroupKey(albumArtist))|\(normalizeGroupKey(title))"
+    }
+
+    private static func normalizedNonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func inferredAlbumTitle(from filePath: String) -> String {
+        let parent = (filePath as NSString).deletingLastPathComponent
+        let folderName = (parent as NSString).lastPathComponent
+        if folderName.isEmpty || folderName == "/" {
+            return "Single"
+        }
+        return folderName
     }
 
     // MARK: - Incremental Diffing
@@ -415,7 +663,8 @@ public actor IncrementalLibraryScanner {
     }
 
     private func fetchTagsConcurrently(
-        items: [(entry: RemoteScanEntry, existing: Track?)]
+        items: [(entry: RemoteScanEntry, existing: Track?)],
+        progressHandler: ScanProgressHandler?
     ) async -> [TagFetchOutcome] {
         guard !items.isEmpty else { return [] }
 
@@ -423,6 +672,9 @@ public actor IncrementalLibraryScanner {
         outcomes.reserveCapacity(items.count)
 
         var nextIndex = 0
+        var completed = 0
+        let total = items.count
+        let progressStep = max(1, min(10, total / 20))
         let concurrencyLimit = maxConcurrentRequests
         let source = self.source
         let tagReader = self.tagReader
@@ -445,6 +697,10 @@ public actor IncrementalLibraryScanner {
 
             while let outcome = await group.next() {
                 outcomes.append(outcome)
+                completed += 1
+                if completed % progressStep == 0 || completed == total {
+                    progressHandler?(completed, total)
+                }
                 if nextIndex < items.count {
                     let item = items[nextIndex]
                     nextIndex += 1

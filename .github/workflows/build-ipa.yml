@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 env:
-  APP_NAME: SymfoniumIOS
+  APP_NAME: OlienPlayer
   SCHEME: SymfoniumIOS
   ARCHIVE_PATH: build/SymfoniumIOS.xcarchive
 
@@ -128,6 +128,11 @@ jobs:
           APP_BUNDLE="$ARCHIVE_PATH/Products/Applications/${APP_NAME}.app"
           if [ ! -d "$APP_BUNDLE" ]; then
             echo "::error::Expected app bundle not found at $APP_BUNDLE"
+            exit 1
+          fi
+
+          if ! plutil -extract UILaunchScreen xml1 -o - "$APP_BUNDLE/Info.plist" >/dev/null 2>&1; then
+            echo "::error::UILaunchScreen missing from $APP_BUNDLE/Info.plist (app would launch letterboxed)"
             exit 1
           fi
 

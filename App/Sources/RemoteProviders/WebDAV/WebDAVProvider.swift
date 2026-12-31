@@ -10,7 +10,7 @@ public actor WebDAVProvider: RemoteMediaProvider {
     public nonisolated let profile: ServerProfile
 
     private let endpointResolver: EndpointResolver
-    private let keychainStore: KeychainStore
+    private let keychainStore: any ServerCredentialStoring
     private let tlsTrustPolicy: PerHostTLSTrustPolicy
     private let xmlParser: PropfindXMLParser
     private let session: URLSession
@@ -39,7 +39,7 @@ public actor WebDAVProvider: RemoteMediaProvider {
     public init(
         profile: ServerProfile,
         endpointResolver: EndpointResolver = EndpointResolver(),
-        keychainStore: KeychainStore = KeychainStore(),
+        keychainStore: any ServerCredentialStoring = KeychainStore(),
         tlsTrustPolicy: PerHostTLSTrustPolicy = PerHostTLSTrustPolicy(),
         xmlParser: PropfindXMLParser = PropfindXMLParser(),
         urlSession: URLSession? = nil,
@@ -85,7 +85,8 @@ public actor WebDAVProvider: RemoteMediaProvider {
         let endpoint = try await resolveEndpoint(forceRefresh: true)
         stateHandler?(.connecting)
 
-        let targetPath = RemotePathUtilities.normalizePath(profile.basePath)
+        let rawTarget = profile.effectiveLibraryFolders.first?.path ?? profile.basePath
+        let targetPath = RemotePathUtilities.normalizePath(rawTarget)
         let (_, response) = try await performPropfind(
             endpoint: endpoint,
             path: targetPath,
@@ -95,6 +96,7 @@ public actor WebDAVProvider: RemoteMediaProvider {
         let acceptRanges = response.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() ?? ""
         let serverBanner = response.value(forHTTPHeaderField: "Server")
         let davHeader = response.value(forHTTPHeaderField: "DAV")
+        let certFingerprint = sessionDelegate?.lastObservedCertificateSHA256
 
         stateHandler?(.connected(host: endpoint.host, usedFallback: endpoint.usedFallback))
         logger.debug("WebDAV connection verified (fallback=\(endpoint.usedFallback, privacy: .public))")
@@ -106,7 +108,8 @@ public actor WebDAVProvider: RemoteMediaProvider {
             serverBanner: serverBanner,
             protocolVersion: davHeader.map { "WebDAV (\($0))" } ?? "WebDAV",
             resolvedHost: endpoint.host,
-            usedFallbackHost: endpoint.usedFallback
+            usedFallbackHost: endpoint.usedFallback,
+            tlsFingerprintSHA256: certFingerprint
         )
     }
 
@@ -347,7 +350,7 @@ public actor WebDAVProvider: RemoteMediaProvider {
     private static func applyBasicAuthIfAvailable(
         to request: inout URLRequest,
         profile: ServerProfile,
-        keychainStore: KeychainStore
+        keychainStore: any ServerCredentialStoring
     ) {
         guard let creds = try? keychainStore.loadCredentials(forServerID: profile.id),
               !creds.username.isEmpty else {
@@ -379,21 +382,27 @@ public actor WebDAVProvider: RemoteMediaProvider {
     }
 }
 
-/// Handles Basic/Digest HTTP authentication challenges and per-host SHA-256 certificate pinning.
+/// Handles Basic/Digest HTTP authentication challenges and per-host SHA-256 certificate pinning
+/// / self-signed TOFU trust for both session-level and task-level URLSession delegate callbacks.
 private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let profile: ServerProfile
-    private let keychainStore: KeychainStore
+    private let keychainStore: any ServerCredentialStoring
     private let tlsTrustPolicy: PerHostTLSTrustPolicy
     private let pendingErrorLock = OSAllocatedUnfairLock<RemoteProviderError?>(initialState: nil)
+    private let lastCertLock = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     init(
         profile: ServerProfile,
-        keychainStore: KeychainStore,
+        keychainStore: any ServerCredentialStoring,
         tlsTrustPolicy: PerHostTLSTrustPolicy
     ) {
         self.profile = profile
         self.keychainStore = keychainStore
         self.tlsTrustPolicy = tlsTrustPolicy
+    }
+
+    var lastObservedCertificateSHA256: String? {
+        lastCertLock.withLock { $0 }
     }
 
     func clearPendingError() {
@@ -410,29 +419,78 @@ private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSess
 
     func urlSession(
         _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        handleChallenge(challenge)
+    }
+
+    func urlSession(
+        _ session: URLSession,
         task: URLSessionTask,
         didReceive challenge: URLAuthenticationChallenge
     ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        handleChallenge(challenge)
+    }
+
+    private func handleChallenge(
+        _ challenge: URLAuthenticationChallenge
+    ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let method = challenge.protectionSpace.authenticationMethod
 
         if method == NSURLAuthenticationMethodServerTrust,
            let serverTrust = challenge.protectionSpace.serverTrust {
-            guard profile.useTLS && profile.pinSelfSignedTLS else {
-                return (.performDefaultHandling, nil)
-            }
-
             let host = challenge.protectionSpace.host
             let port = challenge.protectionSpace.port
-            let decision = tlsTrustPolicy.evaluateServerTrust(serverTrust, forHost: host, port: port)
-            switch decision {
-            case .trusted:
+
+            var presentedSHA256: String?
+            if let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
+               let leaf = chain.first {
+                let sha = PerHostTLSTrustPolicy.sha256Hex(of: leaf)
+                presentedSHA256 = sha
+                lastCertLock.withLock { $0 = sha }
+            }
+
+            // If user explicitly allowed self-signed certs for this host:
+            // still honor an existing SHA-256 pin if present, otherwise accept the host certificate.
+            if profile.useTLS && profile.allowSelfSignedForHost {
+                if let pinned = try? tlsTrustPolicy.trustedSHA256(forHost: host, port: port),
+                   let presentedSHA256,
+                   pinned != presentedSHA256 {
+                    pendingErrorLock.withLock {
+                        $0 = .tlsUntrusted(host: host, port: port, sha256: presentedSHA256)
+                    }
+                    return (.cancelAuthenticationChallenge, nil)
+                }
                 return (.useCredential, URLCredential(trust: serverTrust))
-            case .untrusted(_, let presentedSHA256):
+            }
+
+            // If pinning is enabled, validate against Keychain SHA-256 pin.
+            if profile.useTLS && profile.pinSelfSignedTLS {
+                let decision = tlsTrustPolicy.evaluateServerTrust(serverTrust, forHost: host, port: port)
+                switch decision {
+                case .trusted:
+                    return (.useCredential, URLCredential(trust: serverTrust))
+                case .untrusted(_, let sha):
+                    pendingErrorLock.withLock {
+                        $0 = .tlsUntrusted(host: host, port: port, sha256: sha ?? presentedSHA256)
+                    }
+                    return (.cancelAuthenticationChallenge, nil)
+                }
+            }
+
+            // Default trust check: if system trust fails, surface fingerprint so UI can offer TOFU pinning.
+            if profile.useTLS {
+                var cfError: CFError?
+                if SecTrustEvaluateWithError(serverTrust, &cfError) {
+                    return (.performDefaultHandling, nil)
+                }
                 pendingErrorLock.withLock {
                     $0 = .tlsUntrusted(host: host, port: port, sha256: presentedSHA256)
                 }
                 return (.cancelAuthenticationChallenge, nil)
             }
+
+            return (.performDefaultHandling, nil)
         }
 
         if method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest {

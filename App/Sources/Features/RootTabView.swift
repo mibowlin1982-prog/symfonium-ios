@@ -1,161 +1,301 @@
 import AudioEngine
+import Casting
 import Core
 import Foundation
-import GRDB
 import Indexer
 import SwiftUI
 
-/// Primary navigation tabs for `RootTabView`.
-public enum RootTab: Hashable, Sendable {
+/// Primary 5-tab navigation matching Olien Player / Symfonium layout.
+public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
     case home
-    case library
-    case folders
-    case search
-    case settings
+    case albums
+    case artists
+    case songs
+    case queue
+
+    public var id: Int { rawValue }
+
+    public var title: String {
+        switch self {
+        case .home: return "首頁"
+        case .albums: return "專輯"
+        case .artists: return "演出者"
+        case .songs: return "歌曲"
+        case .queue: return "佇列"
+        }
+    }
+
+    public func systemImage(selected: Bool) -> String {
+        switch self {
+        case .home: return selected ? "house.fill" : "house"
+        case .albums: return "record.circle"
+        case .artists: return selected ? "person.3.fill" : "person.3"
+        case .songs: return "music.note"
+        case .queue: return "list.bullet.indent"
+        }
+    }
 }
 
-/// Root navigation container integrating the 5-tab bar (Home, Library, Folders, Search, Settings),
-/// floating `MiniPlayerBar`, and full-screen `NowPlayingView` expansion.
-/// Supports Dynamic Type, Dark Mode, and Safe Area / Dynamic Island geometry.
+/// Root application shell for Olien Player.
+/// Implements the 5-tab Symfonium pill-highlighted bottom bar, floating `MiniPlayerBar`
+/// above the tab bar, full-screen `NowPlayingView`, and shared Cast / Search / Settings sheets.
 public struct RootTabView: View {
-    @State private var selectedTab: RootTab = .home
-    @State private var isNowPlayingPresented: Bool = false
-    @State private var themeEngine: SymfoniumThemeEngine
+    @Environment(AppEnvironment.self) private var env
+    @Environment(CastSessionCoordinator.self) private var castCoordinator
 
-    private let database: AppDatabase
-    private let playerEngine: AudioPlayerEngine
-    private let artworkCache: ArtworkCache
+    @State private var selectedTab: RootTab = .home
+    @State private var homePath = NavigationPath()
+
+    @State private var isNowPlayingPresented = false
+    @State private var isSettingsPresented = false
+    @State private var settingsInitialDestination: SettingsDestination?
+    @State private var isSearchPresented = false
+    @State private var isCastPresented = false
+    @State private var isFoldersPresented = false
+
     private let artworkDirectory: URL
 
-    public init(
-        database: AppDatabase,
-        playerEngine: AudioPlayerEngine,
-        artworkCache: ArtworkCache = ArtworkCache(),
-        themeEngine: SymfoniumThemeEngine = SymfoniumThemeEngine()
-    ) {
-        self.database = database
-        self.playerEngine = playerEngine
-        self.artworkCache = artworkCache
-        self._themeEngine = State(initialValue: themeEngine)
-
+    public init() {
         let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         self.artworkDirectory = cachesRoot.appendingPathComponent("Artwork", isDirectory: true)
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
-            TabView(selection: $selectedTab) {
+        ZStack {
+            OlienPalette.background.ignoresSafeArea()
+
+            activeTabContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            bottomChrome
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedTab)
+        .animation(.easeInOut(duration: 0.25), value: env.playerEngine.currentTrack?.id)
+        .task(id: env.playerEngine.currentTrack?.id) {
+            await env.updateNowPlayingThemeAndArtwork(for: env.playerEngine.currentTrack)
+        }
+        .onChange(of: env.shouldPresentNowPlaying) { _, newValue in
+            if newValue {
+                isNowPlayingPresented = true
+                env.shouldPresentNowPlaying = false
+            }
+        }
+        .fullScreenCover(isPresented: $isNowPlayingPresented) {
+            let dir = artworkDirectory
+            NowPlayingView(
+                engine: env.playerEngine,
+                themeEngine: env.themeEngine,
+                castDeviceName: castCoordinator.isConnected ? castCoordinator.connectedDeviceName : nil,
+                isWakingNAS: env.playerEngine.playbackState == .loading,
+                artworkURLProvider: { track in
+                    Self.cachedArtworkURL(for: track, size: .nowPlaying1000, directory: dir)
+                },
+                onToggleFavorite: { track in
+                    Task { _ = await env.toggleFavorite(for: track) }
+                },
+                onTapCast: {
+                    isNowPlayingPresented = false
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(220))
+                        isCastPresented = true
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $isSettingsPresented) {
+            SettingsHubView(initialDestination: settingsInitialDestination)
+        }
+        .sheet(isPresented: $isSearchPresented) {
+            SearchView(onDismiss: { isSearchPresented = false })
+        }
+        .sheet(isPresented: $isCastPresented) {
+            CastDevicePickerView(coordinator: castCoordinator)
+        }
+        .sheet(isPresented: $isFoldersPresented) {
+            NavigationStack {
+                FolderBrowserView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("關閉") { isFoldersPresented = false }
+                        }
+                    }
+            }
+        }
+    }
+
+    // MARK: - Tab Content
+
+    @ViewBuilder
+    private var activeTabContent: some View {
+        switch selectedTab {
+        case .home:
+            NavigationStack(path: $homePath) {
                 HomeDashboardView(
-                    database: database,
-                    playerEngine: playerEngine,
-                    artworkCache: artworkCache
+                    onSelectAlbum: { album in
+                        homePath.append(album)
+                    },
+                    onOpenAlbumsTab: {
+                        selectedTab = .albums
+                    },
+                    onOpenSongsTab: {
+                        selectedTab = .songs
+                    },
+                    onOpenQueueTab: {
+                        selectedTab = .queue
+                    },
+                    onOpenFolders: {
+                        isFoldersPresented = true
+                    },
+                    onOpenSearch: openSearch,
+                    onOpenCast: openCast,
+                    onOpenSettings: openSettings,
+                    onOpenAddSource: openAddSource
                 )
-                .tabItem {
-                    Label("Home", systemImage: "house.fill")
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: AlbumSummary.self) { album in
+                    AlbumDetailView(album: album)
                 }
-                .tag(RootTab.home)
-
-                LibraryView(
-                    database: database,
-                    playerEngine: playerEngine,
-                    artworkCache: artworkCache
-                )
-                .tabItem {
-                    Label("Library", systemImage: "music.note.house.fill")
-                }
-                .tag(RootTab.library)
-
-                FolderBrowserView(
-                    database: database,
-                    playerEngine: playerEngine
-                )
-                .tabItem {
-                    Label("Folders", systemImage: "folder.fill")
-                }
-                .tag(RootTab.folders)
-
-                SearchView(
-                    database: database,
-                    playerEngine: playerEngine,
-                    artworkCache: artworkCache
-                )
-                .tabItem {
-                    Label("Search", systemImage: "magnifyingglass")
-                }
-                .tag(RootTab.search)
-
-                NavigationStack {
-                    ServerManagerView(
-                        viewModel: ServerManagerViewModel(database: database)
-                    )
-                }
-                .tabItem {
-                    Label("Settings", systemImage: "gearshape.fill")
-                }
-                .tag(RootTab.settings)
             }
 
-            if playerEngine.currentTrack != nil {
+        case .albums:
+            AlbumsTabView(
+                onOpenSettings: openSettings,
+                onOpenSearch: openSearch,
+                onOpenCast: openCast
+            )
+
+        case .artists:
+            ArtistsTabView(
+                onOpenSettings: openSettings,
+                onOpenSearch: openSearch,
+                onOpenCast: openCast
+            )
+
+        case .songs:
+            SongsTabView(
+                onOpenSettings: openSettings,
+                onOpenSearch: openSearch,
+                onOpenCast: openCast
+            )
+
+        case .queue:
+            QueueTabView(
+                onOpenSettings: openSettings,
+                onOpenSearch: openSearch,
+                onOpenCast: openCast
+            )
+        }
+    }
+
+    // MARK: - Floating Mini-Player & Pill Tab Bar
+
+    private var bottomChrome: some View {
+        let dir = artworkDirectory
+        return VStack(spacing: 6) {
+            if env.playerEngine.currentTrack != nil {
                 MiniPlayerBar(
-                    engine: playerEngine,
-                    themeEngine: themeEngine,
+                    engine: env.playerEngine,
+                    themeEngine: env.themeEngine,
                     artworkURLProvider: { track in
-                        artworkURL(for: track, size: .grid300)
+                        Self.cachedArtworkURL(for: track, size: .grid300, directory: dir)
                     },
                     onExpand: {
                         isNowPlayingPresented = true
                     }
                 )
                 .padding(.horizontal, 10)
-                .padding(.bottom, 54)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-        }
-        .animation(.easeInOut(duration: 0.25), value: playerEngine.currentTrack?.id)
-        .task(id: playerEngine.currentTrack?.artworkHash) {
-            await updateThemeForCurrentTrack()
-        }
-        .fullScreenCover(isPresented: $isNowPlayingPresented) {
-            NowPlayingView(
-                engine: playerEngine,
-                themeEngine: themeEngine,
-                artworkURLProvider: { track in
-                    artworkURL(for: track, size: .nowPlaying1000)
-                },
-                onToggleFavorite: { track in
-                    Task { await toggleFavorite(for: track) }
+
+            HStack(spacing: 0) {
+                ForEach(RootTab.allCases) { tab in
+                    tabButton(for: tab)
                 }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .background(
+                OlienPalette.tabBarBackground
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.06))
+                            .frame(height: 0.5)
+                    }
+                    .ignoresSafeArea(edges: .bottom)
             )
         }
     }
 
-    // MARK: - Helpers
+    private func tabButton(for tab: RootTab) -> some View {
+        let isSelected = (selectedTab == tab)
+        return Button {
+            if selectedTab == tab && tab == .home {
+                homePath = NavigationPath()
+            } else {
+                selectedTab = tab
+            }
+        } label: {
+            ZStack {
+                if isSelected {
+                    Capsule(style: .continuous)
+                        .fill(OlienPalette.tabSelectedPill)
+                        .frame(width: 54, height: 34)
+                }
 
-    private nonisolated func artworkURL(for track: Track, size: ArtworkSize) -> URL? {
-        guard let hash = track.artworkHash, !hash.isEmpty else { return nil }
-        let url = artworkDirectory.appendingPathComponent("\(hash)_\(size.filenameSuffix).jpg", isDirectory: false)
+                Image(systemName: tab.systemImage(selected: isSelected))
+                    .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? OlienPalette.tabSelectedForeground : Color.primary.opacity(0.68))
+                    .symbolRenderingMode(.monochrome)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    // MARK: - Actions
+
+    private func openSettings() {
+        settingsInitialDestination = nil
+        isSettingsPresented = true
+    }
+
+    private func openAddSource() {
+        settingsInitialDestination = .manageSources
+        isSettingsPresented = true
+    }
+
+    private func openSearch() {
+        isSearchPresented = true
+    }
+
+    private func openCast() {
+        isCastPresented = true
+    }
+
+    // MARK: - Sendable Artwork Lookup
+
+    private nonisolated static func cachedArtworkURL(
+        for track: Track,
+        size: ArtworkSize,
+        directory: URL
+    ) -> URL? {
+        let hash: String
+        if let existing = track.artworkHash, !existing.isEmpty {
+            hash = existing
+        } else {
+            hash = ArtworkCache.albumHash(
+                albumTitle: track.albumTitle,
+                albumArtist: track.albumArtistName ?? track.artistName
+            )
+        }
+        let url = directory.appendingPathComponent("\(hash)_\(size.filenameSuffix).jpg", isDirectory: false)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
-    private func updateThemeForCurrentTrack() async {
-        guard let track = playerEngine.currentTrack,
-              let hash = track.artworkHash, !hash.isEmpty else {
-            themeEngine.updateTheme(fromArtworkURL: nil, cacheKey: nil)
-            return
-        }
-        let url = await artworkCache.cachedArtworkURL(albumHash: hash, size: .grid300)
-        themeEngine.updateTheme(fromArtworkURL: url, cacheKey: hash)
-    }
-
-    private func toggleFavorite(for track: Track) async {
-        let trackID = track.id.uuidString
-        let nextValue = !track.isFavorite
-        try? await database.dbWriter.write { db in
-            try db.execute(
-                sql: "UPDATE tracks SET is_favorite = ? WHERE id = ?",
-                arguments: [nextValue, trackID]
-            )
-        }
     }
 }

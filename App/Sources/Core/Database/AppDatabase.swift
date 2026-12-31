@@ -53,6 +53,13 @@ public final class AppDatabase: Sendable {
             try createTracksFTS5(in: db)
         }
 
+        migrator.registerMigration("v2_library_folders_and_tls") { db in
+            try db.alter(table: "server_profiles") { t in
+                t.add(column: "library_folders_json", .text).notNull().defaults(to: "[]")
+                t.add(column: "allow_self_signed_for_host", .boolean).notNull().defaults(to: false)
+            }
+        }
+
         return migrator
     }
 

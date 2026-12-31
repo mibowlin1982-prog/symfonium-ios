@@ -24,6 +24,19 @@ public protocol ServerCredentialStoring: Sendable {
     func loadCredentials(forServerID serverID: UUID) throws -> ServerCredentials?
 }
 
+/// In-memory credential store wrapper used for draft connection tests, folder browsing, and unit tests.
+public struct StaticCredentialStore: ServerCredentialStoring, Sendable {
+    public let credentials: ServerCredentials?
+
+    public init(_ credentials: ServerCredentials?) {
+        self.credentials = credentials
+    }
+
+    public func loadCredentials(forServerID serverID: UUID) throws -> ServerCredentials? {
+        credentials
+    }
+}
+
 /// Thread-safe Keychain wrapper using `Security.framework`.
 /// All items are stored with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
 /// and are never persisted to `UserDefaults` or SQLite.

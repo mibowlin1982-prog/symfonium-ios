@@ -7,8 +7,8 @@ import Observation
 import RemoteProviders
 import SwiftUI
 
-/// ViewModel for `FolderBrowserView`, browsing live remote directories via `RemoteMediaProvider`
-/// and filtering Synology/macOS system entries with `SynologyExclusionFilter`.
+/// ViewModel for `FolderBrowserView`, browsing live remote directories via `AppEnvironment`
+/// (with Keychain credentials + per-host TLS pinning) and filtering Synology/macOS system entries.
 @MainActor
 @Observable
 public final class FolderBrowserViewModel {
@@ -21,14 +21,21 @@ public final class FolderBrowserViewModel {
     public private(set) var errorMessage: String?
 
     private let database: AppDatabase
-    private let providerFactory: @Sendable (ServerProfile, RemoteConnectionStateHandler?) -> any RemoteMediaProvider
+    private weak var environment: AppEnvironment?
+    private let providerFactory: (@Sendable (ServerProfile, RemoteConnectionStateHandler?) -> any RemoteMediaProvider)?
 
     public init(
         database: AppDatabase,
+        environment: AppEnvironment? = nil,
         providerFactory: (@Sendable (ServerProfile, RemoteConnectionStateHandler?) -> any RemoteMediaProvider)? = nil
     ) {
         self.database = database
-        self.providerFactory = providerFactory ?? Self.defaultProviderFactory
+        self.environment = environment
+        self.providerFactory = providerFactory
+    }
+
+    public func attach(environment: AppEnvironment) {
+        self.environment = environment
     }
 
     public var selectedServer: ServerProfile? {
@@ -87,19 +94,32 @@ public final class FolderBrowserViewModel {
         errorMessage = nil
 
         let filter = SynologyExclusionFilter(excludedPatterns: server.ignoredDirectoryPatterns)
-        let provider = providerFactory(server) { [weak self] state in
-            Task { @MainActor [weak self] in
-                if case .wakingNAS = state {
-                    self?.isWakingNAS = true
-                } else if case .connected = state {
-                    self?.isWakingNAS = false
-                }
-            }
-        }
 
         do {
-            let rawEntries = try await provider.listDirectory(path: path)
-            // Explicitly filter out @eaDir, #recycle, @SynoResource, @tmp, .DS_Store, ._*
+            let rawEntries: [RemoteFileEntry]
+            if let environment {
+                if case .wakingNAS = environment.connectionStates[server.id] {
+                    isWakingNAS = true
+                }
+                rawEntries = try await environment.listRemoteDirectory(
+                    for: server,
+                    credentials: nil,
+                    path: path
+                )
+            } else {
+                let factory = providerFactory ?? Self.defaultProviderFactory
+                let provider = factory(server) { [weak self] state in
+                    Task { @MainActor [weak self] in
+                        if case .wakingNAS = state {
+                            self?.isWakingNAS = true
+                        } else if case .connected = state {
+                            self?.isWakingNAS = false
+                        }
+                    }
+                }
+                rawEntries = try await provider.listDirectory(path: path)
+            }
+
             let filtered = filter.filterBrowseEntries(rawEntries)
             entries = filtered.sorted { lhs, rhs in
                 if lhs.isDirectory != rhs.isDirectory {
@@ -169,92 +189,119 @@ public final class FolderBrowserViewModel {
     }
 }
 
-/// Live remote folder browser using `RemoteMediaProvider` and `SynologyExclusionFilter`.
+/// Live remote folder browser using `AppEnvironment` (Keychain + self-signed TLS pinning)
+/// and `SynologyExclusionFilter`.
 public struct FolderBrowserView: View {
-    @State private var viewModel: FolderBrowserViewModel
+    @Environment(AppEnvironment.self) private var env
 
-    private let database: AppDatabase
-    private let playerEngine: AudioPlayerEngine
+    @State private var viewModel: FolderBrowserViewModel?
+    private let legacyDatabase: AppDatabase?
     private let filter = SynologyExclusionFilter()
 
+    public init() {
+        self.legacyDatabase = nil
+    }
+
+    /// Legacy convenience initializer kept for source compatibility.
     public init(
         database: AppDatabase,
         playerEngine: AudioPlayerEngine
     ) {
-        self.database = database
-        self.playerEngine = playerEngine
+        self.legacyDatabase = database
         self._viewModel = State(initialValue: FolderBrowserViewModel(database: database))
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if viewModel.servers.count > 1 {
-                    serverPickerBar
+        VStack(spacing: 0) {
+            if let vm = viewModel {
+                if vm.servers.count > 1 {
+                    serverPickerBar(vm)
                 }
 
-                if viewModel.selectedServer != nil {
-                    breadcrumbBar
+                if vm.selectedServer != nil {
+                    breadcrumbBar(vm)
                     Divider()
                 }
 
-                if viewModel.isWakingNAS {
+                if vm.isWakingNAS || isSelectedServerWaking(vm) {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Waking NAS...")
+                        Text("喚醒 NAS 中…")
                             .font(.subheadline.weight(.medium))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(Color.accentColor.opacity(0.14))
+                    .background(OlienPalette.quickActionFill.opacity(0.6))
                 }
 
-                directoryContent
+                directoryContent(vm)
+            } else {
+                ProgressView("載入媒體源中…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .navigationTitle("Folders")
-            .toolbar {
-                if viewModel.currentPath != "/" {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            Task { await viewModel.navigateUp() }
-                        } label: {
-                            Label("Up", systemImage: "chevron.left")
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
+        }
+        .background(OlienPalette.background.ignoresSafeArea())
+        .navigationTitle("資料夾瀏覽")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let vm = viewModel, vm.currentPath != "/" {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
-                        Task { await viewModel.loadDirectory(path: viewModel.currentPath) }
+                        Task { await vm.navigateUp() }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Label("上一層", systemImage: "chevron.left")
                     }
-                    .accessibilityLabel("Refresh folder")
                 }
             }
-            .task {
-                if viewModel.servers.isEmpty {
-                    await viewModel.loadServersAndRoot()
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    guard let vm = viewModel else { return }
+                    Task { await vm.loadDirectory(path: vm.currentPath) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("重新整理資料夾")
+            }
+        }
+        .task {
+            if viewModel == nil {
+                let db = legacyDatabase ?? env.database
+                let vm = FolderBrowserViewModel(database: db, environment: env)
+                viewModel = vm
+                await vm.loadServersAndRoot()
+            } else if let vm = viewModel {
+                vm.attach(environment: env)
+                if vm.servers.isEmpty {
+                    await vm.loadServersAndRoot()
                 }
             }
         }
     }
 
-    private var serverPickerBar: some View {
+    private func isSelectedServerWaking(_ vm: FolderBrowserViewModel) -> Bool {
+        guard let serverID = vm.selectedServer?.id else { return false }
+        if case .wakingNAS = env.connectionStates[serverID] {
+            return true
+        }
+        return false
+    }
+
+    private func serverPickerBar(_ vm: FolderBrowserViewModel) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(viewModel.servers) { server in
-                    let isSelected = server.id == viewModel.selectedServer?.id
+                ForEach(vm.servers) { server in
+                    let isSelected = server.id == vm.selectedServer?.id
                     Button {
-                        Task { await viewModel.selectServer(server) }
+                        Task { await vm.selectServer(server) }
                     } label: {
                         Label(server.name, systemImage: "externaldrive.connected.to.line.below")
                             .font(.subheadline.weight(.medium))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .foregroundStyle(isSelected ? Color(.systemBackground) : .primary)
+                            .foregroundStyle(isSelected ? OlienPalette.quickActionForeground : .primary)
                             .background(
-                                isSelected ? Color.accentColor : Color(.secondarySystemFill),
+                                isSelected ? OlienPalette.quickActionFill : OlienPalette.surface,
                                 in: Capsule()
                             )
                     }
@@ -266,18 +313,18 @@ public struct FolderBrowserView: View {
         }
     }
 
-    private var breadcrumbBar: some View {
+    private func breadcrumbBar(_ vm: FolderBrowserViewModel) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 Button {
-                    Task { await viewModel.navigateTo(path: "/") }
+                    Task { await vm.navigateTo(path: "/") }
                 } label: {
                     Image(systemName: "internaldrive")
                         .font(.subheadline)
                 }
                 .buttonStyle(.plain)
 
-                let components = viewModel.pathComponents
+                let components = vm.pathComponents
                 ForEach(Array(components.enumerated()), id: \.offset) { index, component in
                     Image(systemName: "chevron.right")
                         .font(.caption2)
@@ -285,7 +332,7 @@ public struct FolderBrowserView: View {
 
                     let targetPath = "/" + components.prefix(index + 1).joined(separator: "/")
                     Button(component) {
-                        Task { await viewModel.navigateTo(path: targetPath) }
+                        Task { await vm.navigateTo(path: targetPath) }
                     }
                     .font(.subheadline.weight(index == components.count - 1 ? .semibold : .regular))
                     .foregroundStyle(index == components.count - 1 ? .primary : .secondary)
@@ -298,46 +345,56 @@ public struct FolderBrowserView: View {
     }
 
     @ViewBuilder
-    private var directoryContent: some View {
-        if viewModel.selectedServer == nil {
-            ContentUnavailableView(
-                "No Remote Servers",
+    private func directoryContent(_ vm: FolderBrowserViewModel) -> some View {
+        if vm.selectedServer == nil {
+            LibraryEmptyStateView(
                 systemImage: "server.rack",
-                description: Text("Add a Synology NAS (WebDAV, SMB, or FTP) in Settings to browse folders.")
+                title: "尚未設定媒體源",
+                message: "請前往設定新增 Synology NAS（WebDAV、SMB 或 FTP）後即可瀏覽資料夾。"
             )
-        } else if viewModel.isLoading && viewModel.entries.isEmpty {
-            ProgressView(viewModel.isWakingNAS ? "Waking NAS..." : "Loading folder...")
+        } else if vm.isLoading && vm.entries.isEmpty {
+            ProgressView(vm.isWakingNAS ? "喚醒 NAS 中…" : "載入資料夾中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let errorMessage = viewModel.errorMessage, viewModel.entries.isEmpty {
-            ContentUnavailableView(
-                "Folder Unavailable",
+        } else if let errorMessage = vm.errorMessage, vm.entries.isEmpty {
+            LibraryEmptyStateView(
                 systemImage: "exclamationmark.triangle",
-                description: Text(errorMessage)
+                title: "無法讀取資料夾",
+                message: errorMessage,
+                buttonTitle: "重試",
+                action: {
+                    Task { await vm.loadDirectory(path: vm.currentPath) }
+                }
             )
-        } else if viewModel.entries.isEmpty {
-            ContentUnavailableView("Empty Folder", systemImage: "folder")
+        } else if vm.entries.isEmpty {
+            LibraryEmptyStateView(
+                systemImage: "folder",
+                title: "資料夾是空的",
+                message: "此目錄目前沒有可顯示的音訊檔案或子資料夾。"
+            )
         } else {
-            List(viewModel.entries) { entry in
-                entryRow(entry)
+            List(vm.entries) { entry in
+                entryRow(entry, vm: vm)
+                    .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
-            .contentMargins(.bottom, 84, for: .scrollContent)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 118, for: .scrollContent)
             .refreshable {
-                await viewModel.loadDirectory(path: viewModel.currentPath)
+                await vm.loadDirectory(path: vm.currentPath)
             }
         }
     }
 
     @ViewBuilder
-    private func entryRow(_ entry: RemoteFileEntry) -> some View {
+    private func entryRow(_ entry: RemoteFileEntry, vm: FolderBrowserViewModel) -> some View {
         if entry.isDirectory {
             Button {
-                Task { await viewModel.navigateTo(path: entry.path) }
+                Task { await vm.navigateTo(path: entry.path) }
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "folder.fill")
                         .font(.title3)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(OlienPalette.primaryAccent)
                     Text(entry.name)
                         .font(.body)
                         .foregroundStyle(.primary)
@@ -353,10 +410,10 @@ public struct FolderBrowserView: View {
         } else {
             let isAudio = filter.isSupportedAudioFile(name: entry.name)
             Button {
-                guard isAudio, let server = viewModel.selectedServer else { return }
+                guard isAudio, let server = vm.selectedServer else { return }
                 Task {
-                    let track = await viewModel.resolveTrack(for: entry, server: server)
-                    await playerEngine.play(tracks: [track], startIndex: 0)
+                    let track = await vm.resolveTrack(for: entry, server: server)
+                    await env.play(tracks: [track], startIndex: 0)
                 }
             } label: {
                 HStack(spacing: 12) {
@@ -365,7 +422,6 @@ public struct FolderBrowserView: View {
                         .foregroundStyle(isAudio ? .primary : .secondary)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        // Folder Browser mode intentionally displays remote entry filenames.
                         Text(entry.name)
                             .font(.body)
                             .foregroundStyle(isAudio ? .primary : .secondary)
@@ -387,7 +443,7 @@ public struct FolderBrowserView: View {
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
+                                .background(OlienPalette.surface, in: Capsule())
                         }
                     }
                 }

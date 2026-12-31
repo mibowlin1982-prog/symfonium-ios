@@ -7,68 +7,76 @@ public struct EQSheet: View {
 
     @Bindable public var engine: AudioPlayerEngine
     public var themeEngine: SymfoniumThemeEngine
+    public var warmPalette: PlayerWarmPalette?
 
     @State private var isShowingSavePresetAlert = false
     @State private var newPresetName = ""
 
-    public init(engine: AudioPlayerEngine, themeEngine: SymfoniumThemeEngine) {
+    public init(
+        engine: AudioPlayerEngine,
+        themeEngine: SymfoniumThemeEngine,
+        warmPalette: PlayerWarmPalette? = nil
+    ) {
         self.engine = engine
         self.themeEngine = themeEngine
+        self.warmPalette = warmPalette
     }
 
     private var eq: EqualizerProcessor {
         engine.equalizer
     }
 
+    private var palette: PlayerWarmPalette {
+        warmPalette ?? PlayerWarmPalette.fromThemeEngine(themeEngine)
+    }
+
     public var body: some View {
         NavigationStack {
             ZStack {
-                themeEngine.backgroundGradient
+                palette.backgroundGradient
                     .ignoresSafeArea()
 
                 ScrollView {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 18) {
                         equalizerHeaderCard
                         presetStrip
                         bandSlidersCard
                         preampCard
                         replayGainCard
                     }
-                    .padding()
+                    .padding(16)
                 }
             }
-            .navigationTitle("Equalizer & DSP")
+            .navigationTitle("等化器與 DSP")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") {
+                    Button("完成") {
                         dismiss()
                     }
-                    .foregroundStyle(themeEngine.foregroundPrimary)
+                    .foregroundStyle(palette.inkPrimary.swiftUIColor)
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Reset") {
+                    Button("重設") {
                         eq.resetToFlat()
                     }
-                    .foregroundStyle(themeEngine.surfaceAccentColor)
+                    .foregroundStyle(palette.accent.swiftUIColor)
                 }
             }
-            .alert("Save EQ Preset", isPresented: $isShowingSavePresetAlert) {
-                TextField("Preset Name", text: $newPresetName)
-                Button("Save") {
+            .alert("儲存等化器預設", isPresented: $isShowingSavePresetAlert) {
+                TextField("預設名稱", text: $newPresetName)
+                Button("儲存") {
                     eq.saveCustomPreset(name: newPresetName)
                     newPresetName = ""
                 }
-                Button("Cancel", role: .cancel) {
+                Button("取消", role: .cancel) {
                     newPresetName = ""
                 }
             } message: {
-                Text("Save your current 10-band EQ curve and preamp gain.")
+                Text("儲存目前的 10 段等化器曲線與前級增益。")
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     // MARK: - Equalizer Controls
@@ -76,42 +84,42 @@ public struct EQSheet: View {
     private var equalizerHeaderCard: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("10-Band Equalizer")
+                Text("10 段等化器")
                     .font(.headline)
-                    .foregroundStyle(themeEngine.foregroundPrimary)
-                Text("31 Hz – 16 kHz Parametric EQ")
+                    .foregroundStyle(palette.inkPrimary.swiftUIColor)
+                Text("31 Hz – 16 kHz 參數等化器")
                     .font(.caption)
-                    .foregroundStyle(themeEngine.foregroundSecondary)
+                    .foregroundStyle(palette.inkSecondary.swiftUIColor)
             }
             Spacer()
             Toggle(
-                "Enable Equalizer",
+                "啟用等化器",
                 isOn: Binding(
                     get: { eq.isEnabled },
                     set: { eq.setEnabled($0) }
                 )
             )
             .labelsHidden()
-            .tint(themeEngine.surfaceAccentColor)
+            .tint(palette.accent.swiftUIColor)
         }
-        .padding()
-        .background(Color.white.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(16)
+        .background(palette.surfacePill.swiftUIColor)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var presetStrip: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Presets")
+                Text("預設曲線")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(themeEngine.foregroundPrimary)
+                    .foregroundStyle(palette.inkPrimary.swiftUIColor)
                 Spacer()
                 Button {
                     isShowingSavePresetAlert = true
                 } label: {
-                    Label("Save", systemImage: "plus.circle")
+                    Label("儲存", systemImage: "plus.circle")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(themeEngine.surfaceAccentColor)
+                        .foregroundStyle(palette.accent.swiftUIColor)
                 }
             }
 
@@ -124,17 +132,17 @@ public struct EQSheet: View {
                         } label: {
                             Text(preset.name)
                                 .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
                                 .background(
                                     isSelected
-                                        ? themeEngine.surfaceAccentColor
-                                        : Color.white.opacity(0.10)
+                                        ? palette.accent.swiftUIColor
+                                        : palette.surfacePill.swiftUIColor
                                 )
                                 .foregroundStyle(
                                     isSelected
-                                        ? Color.black
-                                        : themeEngine.foregroundPrimary
+                                        ? palette.inkOnAccent.swiftUIColor
+                                        : palette.inkPrimary.swiftUIColor
                                 )
                                 .clipShape(Capsule())
                         }
@@ -143,7 +151,7 @@ public struct EQSheet: View {
                                 Button(role: .destructive) {
                                     eq.deleteCustomPreset(id: preset.id)
                                 } label: {
-                                    Label("Delete Preset", systemImage: "trash")
+                                    Label("刪除預設", systemImage: "trash")
                                 }
                             }
                         }
@@ -154,56 +162,57 @@ public struct EQSheet: View {
     }
 
     private var bandSlidersCard: some View {
-        VStack(spacing: 12) {
-            HStack(alignment: .bottom, spacing: 6) {
-                ForEach(Array(EqualizerProcessor.bandFrequencies.enumerated()), id: \.offset) { index, freq in
-                    let gain = eq.bandGainsDB.indices.contains(index) ? eq.bandGainsDB[index] : 0
-                    VStack(spacing: 6) {
-                        Text(formatGainDB(gain))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(themeEngine.foregroundSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+        HStack(alignment: .bottom, spacing: 4) {
+            ForEach(Array(EqualizerProcessor.bandFrequencies.enumerated()), id: \.offset) { index, freq in
+                let gain = eq.bandGainsDB.indices.contains(index) ? eq.bandGainsDB[index] : 0
+                VStack(spacing: 6) {
+                    Text(formatGainDB(gain))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette.inkSecondary.swiftUIColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
 
-                        VerticalEQSlider(
-                            value: Binding(
-                                get: {
-                                    Double(eq.bandGainsDB.indices.contains(index) ? eq.bandGainsDB[index] : 0)
-                                },
-                                set: { newValue in
-                                    eq.setBandGain(at: index, gainDB: Float(newValue))
-                                }
-                            ),
-                            range: Double(EqualizerProcessor.minGainDB)...Double(EqualizerProcessor.maxGainDB),
-                            accentColor: themeEngine.surfaceAccentColor
-                        )
-                        .frame(height: 160)
-                        .disabled(!eq.isEnabled)
-                        .opacity(eq.isEnabled ? 1.0 : 0.45)
+                    VerticalEQSlider(
+                        value: Binding(
+                            get: {
+                                Double(eq.bandGainsDB.indices.contains(index) ? eq.bandGainsDB[index] : 0)
+                            },
+                            set: { newValue in
+                                eq.setBandGain(at: index, gainDB: Float(newValue))
+                            }
+                        ),
+                        range: Double(EqualizerProcessor.minGainDB)...Double(EqualizerProcessor.maxGainDB),
+                        trackColor: palette.accentMuted.swiftUIColor,
+                        accentColor: palette.accent.swiftUIColor,
+                        thumbColor: palette.inkPrimary.swiftUIColor
+                    )
+                    .frame(height: 156)
+                    .disabled(!eq.isEnabled)
+                    .opacity(eq.isEnabled ? 1.0 : 0.45)
 
-                        Text(formatFrequency(freq))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(themeEngine.foregroundPrimary)
-                    }
-                    .frame(maxWidth: .infinity)
+                    Text(formatFrequency(freq))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.inkPrimary.swiftUIColor)
                 }
+                .frame(maxWidth: .infinity)
             }
         }
-        .padding()
-        .background(Color.white.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.vertical, 16)
+        .padding(.horizontal, 12)
+        .background(palette.surfacePill.swiftUIColor)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var preampCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Preamp Gain")
+                Text("前級增益")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(themeEngine.foregroundPrimary)
+                    .foregroundStyle(palette.inkPrimary.swiftUIColor)
                 Spacer()
-                Text(formatGainDB(eq.preampGainDB))
+                Text(formatGainDB(eq.preampGainDB) + " dB")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(themeEngine.foregroundSecondary)
+                    .foregroundStyle(palette.inkSecondary.swiftUIColor)
             }
 
             Slider(
@@ -214,12 +223,12 @@ public struct EQSheet: View {
                 in: Double(EqualizerProcessor.minGainDB)...Double(EqualizerProcessor.maxGainDB),
                 step: 0.5
             )
-            .tint(themeEngine.surfaceAccentColor)
+            .tint(palette.accent.swiftUIColor)
             .disabled(!eq.isEnabled)
         }
-        .padding()
-        .background(Color.white.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(16)
+        .background(palette.surfacePill.swiftUIColor)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     // MARK: - ReplayGain Controls
@@ -228,39 +237,39 @@ public struct EQSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("ReplayGain")
+                    Text("ReplayGain 響度標準化")
                         .font(.headline)
-                        .foregroundStyle(themeEngine.foregroundPrimary)
-                    Text("Normalized loudness across albums and tracks")
+                        .foregroundStyle(palette.inkPrimary.swiftUIColor)
+                    Text("自動平衡不同專輯與歌曲的音量")
                         .font(.caption)
-                        .foregroundStyle(themeEngine.foregroundSecondary)
+                        .foregroundStyle(palette.inkSecondary.swiftUIColor)
                 }
                 Spacer()
                 activeReplayGainBadge
             }
 
             Picker(
-                "ReplayGain Mode",
+                "ReplayGain 模式",
                 selection: Binding(
                     get: { engine.replayGainConfig.mode },
                     set: { engine.replayGainConfig.mode = $0 }
                 )
             ) {
-                Text("Off").tag(ReplayGainMode.off)
-                Text("Track").tag(ReplayGainMode.track)
-                Text("Album").tag(ReplayGainMode.album)
+                Text("關閉").tag(ReplayGainMode.off)
+                Text("單曲").tag(ReplayGainMode.track)
+                Text("專輯").tag(ReplayGainMode.album)
             }
             .pickerStyle(.segmented)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("ReplayGain Preamp")
+                    Text("ReplayGain 前級")
                         .font(.subheadline)
-                        .foregroundStyle(themeEngine.foregroundPrimary)
+                        .foregroundStyle(palette.inkPrimary.swiftUIColor)
                     Spacer()
                     Text(String(format: "%+.1f dB", engine.replayGainConfig.preampDB))
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(themeEngine.foregroundSecondary)
+                        .foregroundStyle(palette.inkSecondary.swiftUIColor)
                 }
                 Slider(
                     value: Binding(
@@ -270,37 +279,37 @@ public struct EQSheet: View {
                     in: -12.0...12.0,
                     step: 0.5
                 )
-                .tint(themeEngine.surfaceAccentColor)
+                .tint(palette.accent.swiftUIColor)
             }
 
             Toggle(
-                "Prevent Clipping (Peak Limiter)",
+                "防止破音（峰值限制）",
                 isOn: Binding(
                     get: { engine.replayGainConfig.preventClipping },
                     set: { engine.replayGainConfig.preventClipping = $0 }
                 )
             )
             .font(.subheadline)
-            .foregroundStyle(themeEngine.foregroundPrimary)
-            .tint(themeEngine.surfaceAccentColor)
+            .foregroundStyle(palette.inkPrimary.swiftUIColor)
+            .tint(palette.accent.swiftUIColor)
         }
-        .padding()
-        .background(Color.white.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(16)
+        .background(palette.surfacePill.swiftUIColor)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var activeReplayGainBadge: some View {
         let applied = engine.activeReplayGain.appliedGainDB
         let label = engine.activeReplayGain.wasClipLimited
-            ? String(format: "%+.1f dB • Peak Safe", applied)
+            ? String(format: "%+.1f dB • 防破音", applied)
             : String(format: "%+.1f dB", applied)
 
         return Text(label)
             .font(.caption2.monospacedDigit().weight(.semibold))
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(themeEngine.pillBackgroundColor)
-            .foregroundStyle(themeEngine.foregroundPrimary)
+            .background(palette.accent.swiftUIColor.opacity(0.14))
+            .foregroundStyle(palette.accent.swiftUIColor)
             .clipShape(Capsule())
     }
 
@@ -321,7 +330,9 @@ public struct EQSheet: View {
 private struct VerticalEQSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
+    let trackColor: Color
     let accentColor: Color
+    let thumbColor: Color
 
     var body: some View {
         GeometryReader { geometry in
@@ -332,27 +343,25 @@ private struct VerticalEQSlider: View {
 
             ZStack(alignment: .top) {
                 Capsule()
-                    .fill(Color.white.opacity(0.15))
+                    .fill(trackColor)
                     .frame(width: 4)
                     .frame(maxWidth: .infinity)
 
-                // Zero dB tick mark
                 Rectangle()
-                    .fill(Color.white.opacity(0.35))
-                    .frame(width: 14, height: 1)
+                    .fill(thumbColor.opacity(0.28))
+                    .frame(width: 12, height: 1)
                     .offset(y: zeroY)
 
-                // Active fill from 0 dB to current thumb
                 Capsule()
                     .fill(accentColor)
                     .frame(width: 4, height: abs(thumbY - zeroY))
                     .offset(y: min(thumbY, zeroY))
 
                 Circle()
-                    .fill(Color.white)
-                    .frame(width: 16, height: 16)
-                    .shadow(radius: 2)
-                    .offset(y: min(max(thumbY - 8, 0), height - 16))
+                    .fill(thumbColor)
+                    .frame(width: 14, height: 14)
+                    .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+                    .offset(y: min(max(thumbY - 7, 0), height - 14))
             }
             .contentShape(Rectangle())
             .gesture(
