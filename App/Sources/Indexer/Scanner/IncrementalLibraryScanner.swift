@@ -319,38 +319,6 @@ public actor IncrementalLibraryScanner {
         let serverID = self.profile.id
         let exclusionFilter = self.exclusionFilter
 
-        func flushPendingTracksIfNeeded(force: Bool) async throws {
-            let bufferedCount = pendingAdded.count + pendingUpdated.count
-            guard bufferedCount > 0 else { return }
-
-            let threshold = hasFlushedOnce ? 16 : 4
-            let elapsed = Date().timeIntervalSince(lastFlushAt)
-            if !force && bufferedCount < threshold && elapsed < 1.5 {
-                return
-            }
-
-            let addedSnapshot = pendingAdded
-            let updatedSnapshot = pendingUpdated
-            pendingAdded.removeAll(keepingCapacity: true)
-            pendingUpdated.removeAll(keepingCapacity: true)
-
-            try await database.dbWriter.write { db in
-                for track in addedSnapshot {
-                    try track.insert(db)
-                }
-                for track in updatedSnapshot {
-                    try track.update(db)
-                }
-                try Self.rebuildAlbumsAndArtists(in: db)
-            }
-            hasFlushedOnce = true
-            lastFlushAt = Date()
-            persistedAnyChange = true
-            if let onBatchPersisted {
-                await onBatchPersisted()
-            }
-        }
-
         onProgress?(0, nil)
 
         try await withThrowingTaskGroup(of: WorkOutcome.self) { group in
@@ -470,7 +438,20 @@ public actor IncrementalLibraryScanner {
 
                 // Refill workers immediately before flushing DB so I/O stays saturated.
                 enqueueWork()
-                try await flushPendingTracksIfNeeded(force: false)
+
+                let bufferedCount = pendingAdded.count + pendingUpdated.count
+                let threshold = hasFlushedOnce ? 16 : 4
+                let elapsed = Date().timeIntervalSince(lastFlushAt)
+                if bufferedCount > 0 && (bufferedCount >= threshold || elapsed >= 1.5) {
+                    let addedSnapshot = pendingAdded
+                    let updatedSnapshot = pendingUpdated
+                    pendingAdded.removeAll(keepingCapacity: true)
+                    pendingUpdated.removeAll(keepingCapacity: true)
+                    try await flushTracks(added: addedSnapshot, updated: updatedSnapshot)
+                    hasFlushedOnce = true
+                    lastFlushAt = Date()
+                    persistedAnyChange = true
+                }
             }
         }
 
@@ -480,7 +461,14 @@ public actor IncrementalLibraryScanner {
         }
 
         // 3. Flush any remaining added/updated tracks.
-        try await flushPendingTracksIfNeeded(force: true)
+        if !pendingAdded.isEmpty || !pendingUpdated.isEmpty {
+            let addedSnapshot = pendingAdded
+            let updatedSnapshot = pendingUpdated
+            pendingAdded.removeAll(keepingCapacity: true)
+            pendingUpdated.removeAll(keepingCapacity: true)
+            try await flushTracks(added: addedSnapshot, updated: updatedSnapshot)
+            persistedAnyChange = true
+        }
 
         // 4. Identify and remove deleted tracks (present in DB but absent from remote scan).
         let deletedTracks = existingByPath.values.filter { existing in
@@ -513,6 +501,21 @@ public actor IncrementalLibraryScanner {
             failedPaths: failedPaths,
             duration: Date().timeIntervalSince(start)
         )
+    }
+
+    private func flushTracks(added: [Track], updated: [Track]) async throws {
+        try await database.dbWriter.write { db in
+            for track in added {
+                try track.insert(db)
+            }
+            for track in updated {
+                try track.update(db)
+            }
+            try Self.rebuildAlbumsAndArtists(in: db)
+        }
+        if let onBatchPersisted {
+            await onBatchPersisted()
+        }
     }
 
     // MARK: - Album & Artist Aggregation
