@@ -1,4 +1,6 @@
 import AudioToolbox
+import os
+import UIKit
 import XCTest
 @testable import AudioEngine
 @testable import Core
@@ -213,5 +215,23 @@ final class PlaybackAndDSPTests: XCTestCase {
             RemoteStreamTrackDecoder.fileTypeHint(filePath: "/music/a.aac", audioFormat: "AAC"),
             kAudioFileAAC_ADTSType
         )
+    }
+
+    func testMediaArtworkRequestHandlerSafeOnBackgroundQueue() {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))
+        let image = renderer.image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        let artwork = NowPlayingBridge.makeMediaArtwork(for: image)
+        let fetched = OSAllocatedUnfairLock(initialState: false)
+        let exp = expectation(description: "Background artwork fetch")
+        DispatchQueue.global(qos: .background).async {
+            let result = artwork.image(at: CGSize(width: 16, height: 16))
+            fetched.withLock { $0 = (result != nil) }
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5.0)
+        XCTAssertTrue(fetched.withLock { $0 })
     }
 }

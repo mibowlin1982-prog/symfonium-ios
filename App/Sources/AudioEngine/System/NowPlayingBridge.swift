@@ -28,48 +28,50 @@ public final class NowPlayingBridge {
     }
 
     /// Registers `MPRemoteCommandCenter` handlers using `[weak self]` to avoid retain cycles.
+    /// Target closures are registered via `nonisolated` helpers so `MediaPlayer` may invoke them
+    /// safely on any dispatch queue without tripping Swift 6 `@MainActor` isolation assertions.
     public func registerRemoteCommands() {
         guard !isRegistered else { return }
         isRegistered = true
 
         let center = MPRemoteCommandCenter.shared()
 
-        let playToken = center.playCommand.addTarget { [weak self] _ in
+        let playToken = Self.addRemoteTarget(to: center.playCommand) { [weak self] _ in
             Task { @MainActor [weak self] in self?.onPlay?() }
             return .success
         }
         center.playCommand.isEnabled = true
         commandTokens.append((center.playCommand, playToken))
 
-        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
+        let pauseToken = Self.addRemoteTarget(to: center.pauseCommand) { [weak self] _ in
             Task { @MainActor [weak self] in self?.onPause?() }
             return .success
         }
         center.pauseCommand.isEnabled = true
         commandTokens.append((center.pauseCommand, pauseToken))
 
-        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        let toggleToken = Self.addRemoteTarget(to: center.togglePlayPauseCommand) { [weak self] _ in
             Task { @MainActor [weak self] in self?.onTogglePlayPause?() }
             return .success
         }
         center.togglePlayPauseCommand.isEnabled = true
         commandTokens.append((center.togglePlayPauseCommand, toggleToken))
 
-        let nextToken = center.nextTrackCommand.addTarget { [weak self] _ in
+        let nextToken = Self.addRemoteTarget(to: center.nextTrackCommand) { [weak self] _ in
             Task { @MainActor [weak self] in self?.onNextTrack?() }
             return .success
         }
         center.nextTrackCommand.isEnabled = true
         commandTokens.append((center.nextTrackCommand, nextToken))
 
-        let prevToken = center.previousTrackCommand.addTarget { [weak self] _ in
+        let prevToken = Self.addRemoteTarget(to: center.previousTrackCommand) { [weak self] _ in
             Task { @MainActor [weak self] in self?.onPreviousTrack?() }
             return .success
         }
         center.previousTrackCommand.isEnabled = true
         commandTokens.append((center.previousTrackCommand, prevToken))
 
-        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        let seekToken = Self.addRemoteTarget(to: center.changePlaybackPositionCommand) { [weak self] event in
             guard let positionEvent = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
             }
@@ -123,12 +125,32 @@ public final class NowPlayingBridge {
             info[MPMediaItemPropertyDiscNumber] = discNumber
         }
         if let artworkImage {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artworkImage.size) { _ in
-                artworkImage
-            }
+            info[MPMediaItemPropertyArtwork] = Self.makeMediaArtwork(for: artworkImage)
         }
 
         infoCenter.nowPlayingInfo = info
+    }
+
+    // MARK: - Nonisolated MediaPlayer Callback Builders
+
+    private struct SendableUIImage: @unchecked Sendable {
+        let image: UIImage
+    }
+
+    /// Creates an `MPMediaItemArtwork` outside `@MainActor` isolation so `MediaPlayer`'s
+    /// background dispatch queue can invoke `requestHandler` without triggering `dispatch_assert_queue` traps.
+    nonisolated public static func makeMediaArtwork(for image: UIImage) -> MPMediaItemArtwork {
+        let box = SendableUIImage(image: image)
+        return MPMediaItemArtwork(boundsSize: image.size) { _ in
+            box.image
+        }
+    }
+
+    nonisolated private static func addRemoteTarget(
+        to command: MPRemoteCommand,
+        handler: @escaping @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus
+    ) -> Any {
+        command.addTarget(handler: handler)
     }
 }
 
