@@ -252,7 +252,7 @@ public struct StorageManagerView: View {
         audioBytes = await env.offlineCacheManager.totalCacheSizeBytes()
         audioCount = await env.offlineCacheManager.cachedTrackCount()
 
-        let artworkDir = env.artworkCache.cacheDirectory
+        let artworkDir = await env.artworkCache.cacheDirectory
         artworkBytes = await DirectoryDiskUsage.totalSize(of: artworkDir)
 
         let fm = FileManager.default
@@ -268,7 +268,7 @@ public struct StorageManagerView: View {
             try? await env.offlineCacheManager.clearCache()
             statusMessage = "已清除離線音訊快取。"
         case .artwork:
-            let dir = env.artworkCache.cacheDirectory
+            let dir = await env.artworkCache.cacheDirectory
             await DirectoryDiskUsage.clearContents(of: dir)
             statusMessage = "已清除專輯封面快取。"
         case .temp:
@@ -276,7 +276,7 @@ public struct StorageManagerView: View {
             statusMessage = "已清除暫存檔案。"
         case .allCaches:
             try? await env.offlineCacheManager.clearCache()
-            let dir = env.artworkCache.cacheDirectory
+            let dir = await env.artworkCache.cacheDirectory
             await DirectoryDiskUsage.clearContents(of: dir)
             await DirectoryDiskUsage.clearContents(of: FileManager.default.temporaryDirectory)
             statusMessage = "已清除所有可重建快取。"

@@ -724,25 +724,29 @@ public enum SettingsByteFormatter {
 public enum DirectoryDiskUsage {
     public static func totalSize(of url: URL) async -> Int64 {
         await Task.detached(priority: .utility) {
-            let fm = FileManager.default
-            guard fm.fileExists(atPath: url.path) else { return 0 }
-            guard let enumerator = fm.enumerator(
-                at: url,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                options: [.skipsHiddenFiles]
-            ) else {
-                return 0
-            }
-            var total: Int64 = 0
-            for case let fileURL as URL in enumerator {
-                if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                   values.isRegularFile == true,
-                   let size = values.fileSize {
-                    total += Int64(size)
-                }
-            }
-            return total
+            totalSizeSync(of: url)
         }.value
+    }
+
+    private static func totalSizeSync(of url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return 0 }
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true,
+               let size = values.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
     }
 
     public static func clearContents(of url: URL) async {
