@@ -11,6 +11,12 @@ on:
         required: false
         default: false
         type: boolean
+      runner:
+        description: >-
+          GitHub-hosted macOS runner label (use macos-26-intel when arm64 macos-latest is congested).
+        required: false
+        default: macos-26-intel
+        type: string
   push:
     tags:
       - 'v*'
@@ -26,7 +32,7 @@ env:
 jobs:
   unit-tests:
     name: iOS Simulator Build & Unit Tests
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
 
     steps:
       - name: Checkout repository
@@ -68,7 +74,7 @@ jobs:
   build-ipa:
     name: Build Unsigned IPA (${{ inputs.include_carplay_entitlement && 'CarPlay' || 'Standard Sideload' }})
     needs: unit-tests
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
 
     steps:
       - name: Checkout repository
