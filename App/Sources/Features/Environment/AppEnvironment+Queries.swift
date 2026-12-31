@@ -453,7 +453,7 @@ extension AppEnvironment {
         limit: Int?,
         arguments: [DatabaseValueConvertible] = []
     ) async -> [AlbumSummary] {
-        let statementArgs = StatementArguments(arguments)
+        let statementArgs = StatementArguments(arguments) ?? StatementArguments()
         do {
             return try await database.dbWriter.read { db in
                 let whereSQL = whereClause.map { "WHERE \($0)" } ?? ""
