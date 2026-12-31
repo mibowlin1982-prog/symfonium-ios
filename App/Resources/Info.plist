@@ -85,7 +85,7 @@
 					<key>UISceneClassName</key>
 					<string>CPTemplateApplicationScene</string>
 					<key>UISceneDelegateClassName</key>
-					<string>$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate</string>
+					<string>SymfoniumCarPlay.CarPlaySceneDelegate</string>
 				</dict>
 			</array>
 		</dict>

@@ -13,8 +13,6 @@ targets:
     sources:
       - path: App/Sources/SymfoniumApp.swift
       - path: App/Resources/Assets.xcassets
-    info:
-      path: App/Resources/Info.plist
     entitlements:
       path: App/Resources/App-Standard.entitlements
     settings:

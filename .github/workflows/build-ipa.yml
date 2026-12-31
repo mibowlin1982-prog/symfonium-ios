@@ -131,10 +131,15 @@ jobs:
             exit 1
           fi
 
-          if ! plutil -extract UILaunchScreen xml1 -o - "$APP_BUNDLE/Info.plist" >/dev/null 2>&1; then
-            echo "::error::UILaunchScreen missing from $APP_BUNDLE/Info.plist (app would launch letterboxed)"
-            exit 1
-          fi
+          echo "Archived Info.plist summary:"
+          plutil -p "$APP_BUNDLE/Info.plist"
+
+          for KEY in UILaunchScreen UIBackgroundModes CFBundleDisplayName NSBonjourServices; do
+            if ! plutil -extract "$KEY" xml1 -o - "$APP_BUNDLE/Info.plist" >/dev/null 2>&1; then
+              echo "::error::$KEY missing from $APP_BUNDLE/Info.plist"
+              exit 1
+            fi
+          done
 
           FRAMEWORKS_DIR="$APP_BUNDLE/Frameworks"
           if [ ! -d "$FRAMEWORKS_DIR" ]; then
