@@ -112,7 +112,7 @@ public struct OfflineCacheSettingsView: View {
     private func refreshStats() async {
         audioCacheBytes = await env.offlineCacheManager.totalCacheSizeBytes()
         audioTrackCount = await env.offlineCacheManager.cachedTrackCount()
-        let artworkDir = env.artworkCache.cacheDirectory
+        let artworkDir = await env.artworkCache.cacheDirectory
         artworkCacheBytes = await DirectoryDiskUsage.totalSize(of: artworkDir)
     }
 }
@@ -399,7 +399,7 @@ private struct OfflineArtworkSubView: View {
         .confirmationDialog("確定要清除所有專輯封面快取？", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("清除封面快取", role: .destructive) {
                 Task {
-                    let artworkDir = env.artworkCache.cacheDirectory
+                    let artworkDir = await env.artworkCache.cacheDirectory
                     await DirectoryDiskUsage.clearContents(of: artworkDir)
                     await onRefresh()
                     statusMessage = "已清空封面圖像快取。"
