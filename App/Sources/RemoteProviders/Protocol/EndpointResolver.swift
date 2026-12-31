@@ -108,7 +108,19 @@ public actor EndpointResolver {
     public static func isTransientWakeError(_ error: Error) -> Bool {
         if let providerError = error as? RemoteProviderError {
             switch providerError {
-            case .timeout, .connectionFailed:
+            case .timeout:
+                return true
+            case .connectionFailed(let detail):
+                let lower = detail.lowercased()
+                if lower.contains("tls")
+                    || lower.contains("ssl")
+                    || lower.contains("-1200")
+                    || lower.contains("osstatus")
+                    || lower.contains("憑證")
+                    || lower.contains("certificate")
+                    || lower.contains("http 而非 https") {
+                    return false
+                }
                 return true
             default:
                 return false

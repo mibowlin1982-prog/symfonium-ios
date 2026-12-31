@@ -633,12 +633,32 @@ public struct SourceEditForm: View {
                     detail: diagnostics.detailMessage
                 )
             case .failed(let message):
-                statusCard(
-                    icon: "xmark.circle.fill",
-                    color: .red,
-                    title: "連線失敗",
-                    detail: message
-                )
+                VStack(spacing: 10) {
+                    statusCard(
+                        icon: "xmark.circle.fill",
+                        color: .red,
+                        title: "連線失敗",
+                        detail: message
+                    )
+                    if useTLS && protocolType == .webdav && !allowSelfSigned && isTLSErrorMessage(message) {
+                        Button {
+                            allowSelfSigned = true
+                            pinSelfSignedTLS = true
+                            Task { await runConnectionTest() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "lock.shield")
+                                Text("啟用「信任自簽憑證」並重試")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                            }
+                            .foregroundStyle(SettingsPalette.primaryAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(SettingsPalette.softAccentFill, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
     }
@@ -903,6 +923,15 @@ public struct SourceEditForm: View {
         } catch {
             saveError = error.localizedDescription
         }
+    }
+
+    private func isTLSErrorMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("tls")
+            || lower.contains("ssl")
+            || lower.contains("-1200")
+            || lower.contains("憑證")
+            || lower.contains("certificate")
     }
 
     private func formatFingerprint(_ hex: String) -> String {

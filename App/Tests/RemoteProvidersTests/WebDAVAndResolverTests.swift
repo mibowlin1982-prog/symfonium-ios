@@ -355,6 +355,72 @@ final class WebDAVAndResolverTests: XCTestCase {
         let expected = "Basic " + Data("tester:secret".utf8).base64EncodedString()
         XCTAssertEqual(capturedAuth.value, expected)
     }
+
+    // MARK: - Pinned TLS HTTP/1.1 & Error Diagnostics Tests
+
+    func testPinnedTLSParseResponseHead() throws {
+        let raw = "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nTransfer-Encoding: chunked\r\nAccept-Ranges: bytes\r\n"
+        let head = try PinnedTLSHTTPClient.parseResponseHead(Data(raw.utf8))
+        XCTAssertEqual(head.statusCode, 207)
+        XCTAssertTrue(head.isChunked)
+        XCTAssertNil(head.contentLength)
+        XCTAssertEqual(head.headers["accept-ranges"], "bytes")
+        XCTAssertEqual(head.headers["content-type"], "application/xml; charset=utf-8")
+    }
+
+    func testPinnedTLSDecodeChunkedBody() throws {
+        let raw = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+        let decoded = try PinnedTLSHTTPClient.decodeChunkedBody(Data(raw.utf8))
+        XCTAssertEqual(String(data: decoded, encoding: .utf8), "hello world")
+
+        // Partial chunk should return remainder cleanly without throwing
+        let partial = "5\r\nhello\r\n6\r\n wo"
+        let step = try PinnedTLSHTTPClient.decodeAvailableChunks(Data(partial.utf8))
+        XCTAssertEqual(String(data: step.decoded, encoding: .utf8), "hello")
+        XCTAssertFalse(step.finished)
+        XCTAssertEqual(String(data: step.remainder, encoding: .utf8), "6\r\n wo")
+
+        // Slice with non-zero startIndex must decode safely
+        let prefixed = Data("XXX5\r\nhello\r\n0\r\n\r\n".utf8)
+        let slice = prefixed[3...]
+        let sliced = try PinnedTLSHTTPClient.decodeAvailableChunks(slice)
+        XCTAssertEqual(String(data: sliced.decoded, encoding: .utf8), "hello")
+        XCTAssertTrue(sliced.finished)
+    }
+
+    func testMapNetworkErrorEnrichesTLS1200() {
+        let plainHTTPError = URLError(
+            .secureConnectionFailed,
+            userInfo: ["_kCFStreamErrorCodeKey": NSNumber(value: Int32(-9800))]
+        )
+        let mappedHTTP = WebDAVProvider.mapNetworkError(plainHTTPError)
+        if case .connectionFailed(let detail) = mappedHTTP {
+            XCTAssertTrue(detail.contains("-1200"))
+            XCTAssertTrue(detail.contains("-9800"))
+            XCTAssertTrue(detail.contains("HTTP"))
+        } else {
+            XCTFail("Expected .connectionFailed, got \(mappedHTTP)")
+        }
+
+        let certError = URLError(
+            .secureConnectionFailed,
+            userInfo: ["_kCFStreamErrorCodeKey": NSNumber(value: Int32(-9807))]
+        )
+        let mappedCert = WebDAVProvider.mapNetworkError(certError)
+        if case .connectionFailed(let detail) = mappedCert {
+            XCTAssertTrue(detail.contains("-9807"))
+            XCTAssertTrue(detail.contains("信任自簽憑證"))
+        } else {
+            XCTFail("Expected .connectionFailed, got \(mappedCert)")
+        }
+
+        // TLS errors must NOT trigger spin-up retry in EndpointResolver
+        XCTAssertFalse(EndpointResolver.isTransientWakeError(mappedHTTP))
+        XCTAssertFalse(EndpointResolver.isTransientWakeError(mappedCert))
+        XCTAssertFalse(EndpointResolver.isTransientWakeError(URLError(.secureConnectionFailed)))
+        XCTAssertFalse(EndpointResolver.isTransientWakeError(RemoteProviderError.tlsUntrusted(host: "a", port: 5006, sha256: nil)))
+        XCTAssertTrue(EndpointResolver.isTransientWakeError(RemoteProviderError.timeout))
+    }
 }
 
 private final class AuthHeaderBox: @unchecked Sendable {
