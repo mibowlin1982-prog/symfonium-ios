@@ -133,6 +133,24 @@ public protocol AudioTagReading: Sendable {
         fileSize: Int64?,
         readRange: @Sendable (Int64, Int) async throws -> Data
     ) async throws -> ScannedAudioMetadata
+
+    func readTags(
+        path: String,
+        fileSize: Int64?,
+        directoryEntries: [RemoteScanEntry],
+        readRange: @Sendable (Int64, Int) async throws -> Data
+    ) async throws -> ScannedAudioMetadata
+}
+
+public extension AudioTagReading {
+    func readTags(
+        path: String,
+        fileSize: Int64?,
+        directoryEntries: [RemoteScanEntry],
+        readRange: @Sendable (Int64, Int) async throws -> Data
+    ) async throws -> ScannedAudioMetadata {
+        try await readTags(path: path, fileSize: fileSize, readRange: readRange)
+    }
 }
 
 /// Default fallback tag reader that infers basic title and format from the file path.
@@ -183,6 +201,9 @@ public struct IncrementalScanResult: Sendable, Equatable {
 /// Progress callback emitted by `IncrementalLibraryScanner` (`done` tracks processed, `total` if discovery finished).
 public typealias ScanProgressHandler = @Sendable (_ done: Int, _ total: Int?) -> Void
 
+/// Callback invoked whenever a batch of newly scanned tracks/albums/artists has been flushed to SQLite.
+public typealias ScanBatchHandler = @Sendable () async -> Void
+
 /// Actor that incrementally scans a remote `ServerProfile` into `AppDatabase`,
 /// enforcing Synology exclusion rules and protocol-specific concurrency caps.
 public actor IncrementalLibraryScanner {
@@ -192,6 +213,7 @@ public actor IncrementalLibraryScanner {
     private let tagReader: any AudioTagReading
     private let exclusionFilter: SynologyExclusionFilter
     private let onProgress: ScanProgressHandler?
+    private let onBatchPersisted: ScanBatchHandler?
 
     /// Effective concurrency cap (`<= 4` for WebDAV/SMB, `<= 2` for FTP).
     public nonisolated let maxConcurrentRequests: Int
@@ -200,14 +222,16 @@ public actor IncrementalLibraryScanner {
         provider: any RemoteMediaProvider,
         database: AppDatabase,
         tagReader: any AudioTagReading = FilenameFallbackTagReader(),
-        onProgress: ScanProgressHandler? = nil
+        onProgress: ScanProgressHandler? = nil,
+        onBatchPersisted: ScanBatchHandler? = nil
     ) {
         self.init(
             profile: provider.profile,
             source: RemoteMediaProviderScanAdapter(provider: provider),
             database: database,
             tagReader: tagReader,
-            onProgress: onProgress
+            onProgress: onProgress,
+            onBatchPersisted: onBatchPersisted
         )
     }
 
@@ -216,13 +240,15 @@ public actor IncrementalLibraryScanner {
         source: any RemoteScanSource,
         database: AppDatabase,
         tagReader: any AudioTagReading = FilenameFallbackTagReader(),
-        onProgress: ScanProgressHandler? = nil
+        onProgress: ScanProgressHandler? = nil,
+        onBatchPersisted: ScanBatchHandler? = nil
     ) {
         self.profile = profile
         self.source = source
         self.database = database
         self.tagReader = tagReader
         self.onProgress = onProgress
+        self.onBatchPersisted = onBatchPersisted
         self.exclusionFilter = SynologyExclusionFilter(excludedPatterns: profile.ignoredDirectoryPatterns)
         self.maxConcurrentRequests = min(
             max(1, profile.maxConcurrentConnections),
@@ -230,12 +256,11 @@ public actor IncrementalLibraryScanner {
         )
     }
 
-    /// Performs an incremental scan across all `profile.effectiveLibraryFolders`:
-    /// 1. Recursively lists non-excluded directories (throttled to `maxConcurrentRequests`).
+    /// Performs a pipelined incremental scan across all `profile.effectiveLibraryFolders`:
+    /// 1. Interleaves directory traversal and header-only tag reading within `maxConcurrentRequests`.
     /// 2. Diffs `remote_etag` / `modified_at` + `file_size` against `AppDatabase`.
-    /// 3. Reads header tags only for added or modified tracks (throttled to `maxConcurrentRequests`).
-    /// 4. Inserts added, updates modified, skips unchanged, and prunes deleted tracks.
-    /// 5. Aggregates `artists` and `albums` rows and links `artist_id` / `album_id` on every track.
+    /// 3. Flushes added/updated tracks & album/artist aggregates in live batches so playback can start immediately.
+    /// 4. Prunes deleted tracks once traversal finishes.
     public func scan() async throws -> IncrementalScanResult {
         let start = Date()
         let folderRoots = profile.effectiveLibraryFolders.map {
@@ -245,6 +270,7 @@ public actor IncrementalLibraryScanner {
         for root in folderRoots where !uniqueRoots.contains(root) {
             uniqueRoots.append(root)
         }
+        let rootSet = Set(uniqueRoots)
 
         // 1. Load existing tracks for this server indexed by normalized filePath.
         let existingTracks: [Track] = try await database.dbWriter.read { db in
@@ -258,98 +284,230 @@ public actor IncrementalLibraryScanner {
             existingByPath[RemotePathUtilities.normalizePath(track.filePath)] = track
         }
 
-        // 2. Recursively discover audio files across all configured library folders.
-        var allAudioFiles: [RemoteScanEntry] = []
-        var discoveredByPath: [String: RemoteScanEntry] = [:]
-        var discoveryFailedPaths: [String] = []
-        var lastDiscoveryError: Error?
-        var succeededRoots = 0
+        // 2. Pipelined sliding-window directory discovery + tag fetching + incremental DB flushes.
+        enum WorkOutcome: Sendable {
+            case directory(path: String, entries: [RemoteScanEntry]?, error: Error?)
+            case track(TagFetchOutcome)
+        }
 
-        for rootPath in uniqueRoots {
-            do {
-                let discovery = try await discoverAudioFiles(rootPath: rootPath)
-                succeededRoots += 1
-                discoveryFailedPaths.append(contentsOf: discovery.failedPaths)
-                for entry in discovery.audioFiles {
-                    if discoveredByPath[entry.path] == nil {
-                        discoveredByPath[entry.path] = entry
-                        allAudioFiles.append(entry)
+        struct PendingTrackItem: Sendable {
+            let entry: RemoteScanEntry
+            let existing: Track?
+            let directoryEntries: [RemoteScanEntry]
+        }
+
+        var pendingDirs: [String] = uniqueRoots
+        var pendingTracks: [PendingTrackItem] = []
+        var discoveredByPath: [String: RemoteScanEntry] = [:]
+        var failedPaths: [String] = []
+        var lastRootError: Error?
+        var succeededRoots = 0
+        var skippedCount = 0
+        var totalAdded = 0
+        var totalUpdated = 0
+        var fetchedCount = 0
+
+        var pendingAdded: [Track] = []
+        var pendingUpdated: [Track] = []
+        var hasFlushedOnce = false
+        var lastFlushAt = Date()
+        var persistedAnyChange = false
+
+        let concurrencyLimit = maxConcurrentRequests
+        let source = self.source
+        let tagReader = self.tagReader
+        let serverID = self.profile.id
+        let exclusionFilter = self.exclusionFilter
+
+        func flushPendingTracksIfNeeded(force: Bool) async throws {
+            let bufferedCount = pendingAdded.count + pendingUpdated.count
+            guard bufferedCount > 0 else { return }
+
+            let threshold = hasFlushedOnce ? 16 : 4
+            let elapsed = Date().timeIntervalSince(lastFlushAt)
+            if !force && bufferedCount < threshold && elapsed < 1.5 {
+                return
+            }
+
+            let addedSnapshot = pendingAdded
+            let updatedSnapshot = pendingUpdated
+            pendingAdded.removeAll(keepingCapacity: true)
+            pendingUpdated.removeAll(keepingCapacity: true)
+
+            try await database.dbWriter.write { db in
+                for track in addedSnapshot {
+                    try track.insert(db)
+                }
+                for track in updatedSnapshot {
+                    try track.update(db)
+                }
+                try Self.rebuildAlbumsAndArtists(in: db)
+            }
+            hasFlushedOnce = true
+            lastFlushAt = Date()
+            persistedAnyChange = true
+            if let onBatchPersisted {
+                await onBatchPersisted()
+            }
+        }
+
+        onProgress?(0, nil)
+
+        try await withThrowingTaskGroup(of: WorkOutcome.self) { group in
+            var inFlight = 0
+
+            func enqueueWork() {
+                while inFlight < concurrencyLimit {
+                    // Prefer queued tracks when available so first playable albums flush right away,
+                    // while still keeping at least one worker exploring directories if pendingDirs is non-empty.
+                    let shouldPickDir: Bool
+                    if pendingDirs.isEmpty {
+                        shouldPickDir = false
+                    } else if pendingTracks.isEmpty {
+                        shouldPickDir = true
+                    } else {
+                        shouldPickDir = (pendingTracks.count < concurrencyLimit) || (inFlight == 0)
+                    }
+
+                    if shouldPickDir {
+                        let dirPath = pendingDirs.removeFirst()
+                        inFlight += 1
+                        group.addTask {
+                            do {
+                                let entries = try await source.listDirectory(path: dirPath)
+                                return .directory(path: dirPath, entries: entries, error: nil)
+                            } catch {
+                                return .directory(path: dirPath, entries: nil, error: error)
+                            }
+                        }
+                    } else if !pendingTracks.isEmpty {
+                        let item = pendingTracks.removeFirst()
+                        inFlight += 1
+                        group.addTask {
+                            let outcome = await Self.fetchSingleTrack(
+                                entry: item.entry,
+                                existing: item.existing,
+                                directoryEntries: item.directoryEntries,
+                                serverID: serverID,
+                                source: source,
+                                tagReader: tagReader
+                            )
+                            return .track(outcome)
+                        }
+                    } else {
+                        break
                     }
                 }
-            } catch {
-                lastDiscoveryError = error
-                discoveryFailedPaths.append(rootPath)
+            }
+
+            enqueueWork()
+
+            while let outcome = try await group.next() {
+                inFlight -= 1
+                switch outcome {
+                case .directory(let dirPath, let entries, let error):
+                    if let error {
+                        if rootSet.contains(dirPath) {
+                            lastRootError = error
+                        }
+                        failedPaths.append(dirPath)
+                    } else if let entries {
+                        if rootSet.contains(dirPath) {
+                            succeededRoots += 1
+                        }
+                        let filteredEntries = entries.filter {
+                            !exclusionFilter.shouldExclude(name: $0.name)
+                                && !exclusionFilter.shouldExclude(path: $0.path)
+                        }
+                        let sidecarEntries = filteredEntries.filter { entry in
+                            guard !entry.isDirectory else { return false }
+                            let lower = entry.name.lowercased()
+                            return lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".png")
+                        }
+                        for entry in filteredEntries {
+                            if entry.isDirectory {
+                                pendingDirs.append(entry.path)
+                            } else if exclusionFilter.isSupportedAudioFile(name: entry.name) {
+                                if discoveredByPath[entry.path] == nil {
+                                    discoveredByPath[entry.path] = entry
+                                    if let existing = existingByPath[entry.path] {
+                                        if Self.isUnchanged(existing: existing, remote: entry) {
+                                            skippedCount += 1
+                                        } else {
+                                            pendingTracks.append(PendingTrackItem(
+                                                entry: entry,
+                                                existing: existing,
+                                                directoryEntries: sidecarEntries
+                                            ))
+                                        }
+                                    } else {
+                                        pendingTracks.append(PendingTrackItem(
+                                            entry: entry,
+                                            existing: nil,
+                                            directoryEntries: sidecarEntries
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                case .track(let fetchOutcome):
+                    fetchedCount += 1
+                    switch fetchOutcome {
+                    case .added(let track):
+                        totalAdded += 1
+                        pendingAdded.append(track)
+                    case .updated(let track):
+                        totalUpdated += 1
+                        pendingUpdated.append(track)
+                    case .failed(let path):
+                        failedPaths.append(path)
+                    }
+                    let knownTotal = pendingDirs.isEmpty ? (fetchedCount + pendingTracks.count) : nil
+                    onProgress?(fetchedCount, knownTotal)
+                }
+
+                // Refill workers immediately before flushing DB so I/O stays saturated.
+                enqueueWork()
+                try await flushPendingTracksIfNeeded(force: false)
             }
         }
 
         // If every configured root failed, surface the error to caller.
-        if succeededRoots == 0, let lastDiscoveryError {
-            throw lastDiscoveryError
+        if succeededRoots == 0, let lastRootError {
+            throw lastRootError
         }
 
-        // 3. Diff against existing DB records.
-        var toFetch: [(entry: RemoteScanEntry, existing: Track?)] = []
-        var skippedCount = 0
+        // 3. Flush any remaining added/updated tracks.
+        try await flushPendingTracksIfNeeded(force: true)
 
-        for entry in allAudioFiles {
-            if let existing = existingByPath[entry.path] {
-                if Self.isUnchanged(existing: existing, remote: entry) {
-                    skippedCount += 1
-                } else {
-                    toFetch.append((entry: entry, existing: existing))
-                }
-            } else {
-                toFetch.append((entry: entry, existing: nil))
-            }
-        }
-
-        // Identify deleted tracks (present in DB but absent from remote scan).
+        // 4. Identify and remove deleted tracks (present in DB but absent from remote scan).
         let deletedTracks = existingByPath.values.filter { existing in
             let normalized = RemotePathUtilities.normalizePath(existing.filePath)
             return discoveredByPath[normalized] == nil
         }
 
-        onProgress?(0, toFetch.count)
-
-        // 4. Fetch header-only tags for added/modified tracks with bounded concurrency.
-        let fetched = await fetchTagsConcurrently(items: toFetch, progressHandler: onProgress)
-
-        var addedTracks: [Track] = []
-        var updatedTracks: [Track] = []
-        var failedPaths = discoveryFailedPaths
-
-        for item in fetched {
-            switch item {
-            case .added(let track):
-                addedTracks.append(track)
-            case .updated(let track):
-                updatedTracks.append(track)
-            case .failed(let path):
-                failedPaths.append(path)
+        if !deletedTracks.isEmpty {
+            try await database.dbWriter.write { db in
+                for track in deletedTracks {
+                    try track.delete(db)
+                }
+                try Self.rebuildAlbumsAndArtists(in: db)
             }
+            persistedAnyChange = true
+            if let onBatchPersisted {
+                await onBatchPersisted()
+            }
+        } else if !persistedAnyChange && fetchedCount > 0 {
+            onProgress?(fetchedCount, fetchedCount)
         }
 
-        // 5. Persist track changes atomically and rebuild album/artist aggregates.
-        let addedSnapshot = addedTracks
-        let updatedSnapshot = updatedTracks
-        try await database.dbWriter.write { db in
-            for track in addedSnapshot {
-                try track.insert(db)
-            }
-            for track in updatedSnapshot {
-                try track.update(db)
-            }
-            for track in deletedTracks {
-                try track.delete(db)
-            }
-            try Self.rebuildAlbumsAndArtists(in: db)
-        }
-
-        onProgress?(toFetch.count, toFetch.count)
+        onProgress?(fetchedCount, fetchedCount)
 
         return IncrementalScanResult(
-            addedCount: addedTracks.count,
-            updatedCount: updatedTracks.count,
+            addedCount: totalAdded,
+            updatedCount: totalUpdated,
             skippedCount: skippedCount,
             deletedCount: deletedTracks.count,
             failedPaths: failedPaths,
@@ -723,6 +881,7 @@ public actor IncrementalLibraryScanner {
     private static func fetchSingleTrack(
         entry: RemoteScanEntry,
         existing: Track?,
+        directoryEntries: [RemoteScanEntry] = [],
         serverID: UUID,
         source: any RemoteScanSource,
         tagReader: any AudioTagReading
@@ -731,6 +890,7 @@ public actor IncrementalLibraryScanner {
             let metadata = try await tagReader.readTags(
                 path: entry.path,
                 fileSize: entry.size,
+                directoryEntries: directoryEntries,
                 readRange: { offset, length in
                     try await source.readRange(path: entry.path, offset: offset, length: length)
                 }

@@ -105,6 +105,8 @@ public struct SongsTabView: View {
 
                     sortAndToolsRow
 
+                    LibraryScanningBanner()
+
                     if showFilterBar || hasActiveFilter {
                         inlineFilterChips
                             .transition(.move(edge: .top).combined(with: .opacity))
@@ -335,20 +337,26 @@ public struct SongsTabView: View {
             ProgressView("載入歌曲中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visible.isEmpty {
-            LibraryEmptyStateView(
-                systemImage: "music.note",
-                title: hasActiveFilter ? "沒有符合條件的歌曲" : "尚無歌曲",
-                message: hasActiveFilter
-                    ? "請調整篩選條件後再試。"
-                    : "新增媒體源並掃描音樂庫後即可瀏覽歌曲。",
-                buttonTitle: hasActiveFilter ? "清除篩選" : (onOpenSettings != nil ? "前往設定" : nil),
-                action: hasActiveFilter ? {
-                    favoriteOnly = false
-                    losslessOnly = false
-                    offlineOnly = false
-                    selectedGenre = nil
-                } : onOpenSettings
-            )
+            ScrollView {
+                LibraryEmptyStateView(
+                    systemImage: "music.note",
+                    title: hasActiveFilter ? "沒有符合條件的歌曲" : "尚無歌曲",
+                    message: hasActiveFilter
+                        ? "請調整篩選條件後再試。"
+                        : "新增媒體源並掃描音樂庫後即可瀏覽歌曲。",
+                    buttonTitle: hasActiveFilter ? "清除篩選" : (onOpenSettings != nil ? "前往設定" : nil),
+                    action: hasActiveFilter ? {
+                        favoriteOnly = false
+                        losslessOnly = false
+                        offlineOnly = false
+                        selectedGenre = nil
+                    } : onOpenSettings
+                )
+            }
+            .refreshable {
+                await env.refreshLibraryAndArtwork()
+                await loadSongs()
+            }
         } else {
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -414,6 +422,7 @@ public struct SongsTabView: View {
                 .padding(.bottom, 118)
             }
             .refreshable {
+                await env.refreshLibraryAndArtwork()
                 await loadSongs()
             }
         }

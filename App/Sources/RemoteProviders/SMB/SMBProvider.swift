@@ -161,6 +161,8 @@ public actor SMBProvider: RemoteMediaProvider {
     private var activeSession: (any SMBClientSession)?
     private var connectedShare: String?
     private var lastActivityAt: Date?
+    private var cachedEntryMetadata: [String: (entry: RemoteFileEntry, cachedAt: Date)] = [:]
+    private let metadataCacheTTL: TimeInterval = 120.0
 
     public init(
         profile: ServerProfile,
@@ -247,7 +249,7 @@ public actor SMBProvider: RemoteMediaProvider {
 
         return try await withReconnectRetry(share: share) { session, activeShare in
             let entries = try await session.listDirectory(atPath: relativePath)
-            return entries
+            let mapped = entries
                 .filter { !RemotePathUtilities.isIgnored(name: $0.name, patterns: self.profile.ignoredDirectoryPatterns) }
                 .map { entry in
                     let fullPath = Self.combineShareAndRelativePath(share: activeShare, relativePath: entry.path)
@@ -261,6 +263,8 @@ public actor SMBProvider: RemoteMediaProvider {
                         etag: entry.etag
                     )
                 }
+            await self.cacheEntries(mapped)
+            return mapped
         }
     }
 
@@ -277,7 +281,7 @@ public actor SMBProvider: RemoteMediaProvider {
 
         return try await withReconnectRetry(share: share) { session, activeShare in
             let entry = try await session.stat(atPath: relativePath)
-            return RemoteFileEntry(
+            let mapped = RemoteFileEntry(
                 name: entry.name,
                 path: Self.combineShareAndRelativePath(share: activeShare, relativePath: entry.path),
                 isDirectory: entry.isDirectory,
@@ -286,6 +290,8 @@ public actor SMBProvider: RemoteMediaProvider {
                 contentType: entry.contentType,
                 etag: entry.etag
             )
+            await self.cacheEntries([mapped])
+            return mapped
         }
     }
 
@@ -306,8 +312,24 @@ public actor SMBProvider: RemoteMediaProvider {
             throw RemoteProviderError.notFound(path: normalizedRequest)
         }
 
-        return try await withReconnectRetry(share: share) { session, _ in
-            let metadata = try await session.stat(atPath: relativePath)
+        let cachedMeta = cachedEntry(for: normalizedRequest)
+        return try await withReconnectRetry(share: share) { session, activeShare in
+            let metadata: RemoteFileEntry
+            if let cachedMeta, !cachedMeta.isDirectory, cachedMeta.size != nil {
+                metadata = cachedMeta
+            } else {
+                let rawMeta = try await session.stat(atPath: relativePath)
+                metadata = RemoteFileEntry(
+                    name: rawMeta.name,
+                    path: Self.combineShareAndRelativePath(share: activeShare, relativePath: rawMeta.path),
+                    isDirectory: rawMeta.isDirectory,
+                    size: rawMeta.size,
+                    modifiedAt: rawMeta.modifiedAt,
+                    contentType: rawMeta.contentType,
+                    etag: rawMeta.etag
+                )
+                await self.cacheEntries([metadata])
+            }
             if metadata.isDirectory {
                 throw RemoteProviderError.invalidRange(offset: offset, length: length)
             }
@@ -460,6 +482,25 @@ public actor SMBProvider: RemoteMediaProvider {
         self.lastActivityAt = Date()
     }
 
+    private func cacheEntries(_ entries: [RemoteFileEntry]) {
+        let now = Date()
+        if cachedEntryMetadata.count > 4000 {
+            cachedEntryMetadata = cachedEntryMetadata.filter { now.timeIntervalSince($0.value.cachedAt) <= metadataCacheTTL }
+        }
+        for entry in entries {
+            cachedEntryMetadata[RemotePathUtilities.normalizePath(entry.path)] = (entry, now)
+        }
+    }
+
+    private func cachedEntry(for normalizedPath: String) -> RemoteFileEntry? {
+        guard let item = cachedEntryMetadata[normalizedPath] else { return nil }
+        guard Date().timeIntervalSince(item.cachedAt) <= metadataCacheTTL else {
+            cachedEntryMetadata.removeValue(forKey: normalizedPath)
+            return nil
+        }
+        return item.entry
+    }
+
     private func ensureSession(
         share: String?,
         forceReconnect: Bool
@@ -521,6 +562,7 @@ public actor SMBProvider: RemoteMediaProvider {
         activeEndpoint = nil
         connectedShare = nil
         lastActivityAt = nil
+        cachedEntryMetadata.removeAll()
     }
 
     private static func shouldReconnect(on error: Error) -> Bool {

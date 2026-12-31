@@ -78,6 +78,8 @@ public struct AlbumsTabView: View {
 
                     sortAndToolsRow
 
+                    LibraryScanningBanner()
+
                     if showFilterBar || hasActiveFilter {
                         inlineFilterChips
                             .transition(.move(edge: .top).combined(with: .opacity))
@@ -309,18 +311,24 @@ public struct AlbumsTabView: View {
             ProgressView("載入專輯中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if albums.isEmpty {
-            LibraryEmptyStateView(
-                systemImage: "record.circle",
-                title: hasActiveFilter ? "沒有符合條件的專輯" : "尚無專輯",
-                message: hasActiveFilter
-                    ? "請調整篩選條件或清除篩選後再試。"
-                    : "請前往設定新增媒體源並完成掃描。",
-                buttonTitle: hasActiveFilter ? "清除篩選" : (onOpenSettings != nil ? "前往設定" : nil),
-                action: hasActiveFilter ? {
-                    favoriteOnly = false
-                    selectedGenre = nil
-                } : onOpenSettings
-            )
+            ScrollView {
+                LibraryEmptyStateView(
+                    systemImage: "record.circle",
+                    title: hasActiveFilter ? "沒有符合條件的專輯" : "尚無專輯",
+                    message: hasActiveFilter
+                        ? "請調整篩選條件或清除篩選後再試。"
+                        : "請前往設定新增媒體源並完成掃描。",
+                    buttonTitle: hasActiveFilter ? "清除篩選" : (onOpenSettings != nil ? "前往設定" : nil),
+                    action: hasActiveFilter ? {
+                        favoriteOnly = false
+                        selectedGenre = nil
+                    } : onOpenSettings
+                )
+            }
+            .refreshable {
+                await env.refreshLibraryAndArtwork()
+                await loadAlbums()
+            }
         } else if isGridView {
             albumsGrid
         } else {
@@ -355,6 +363,7 @@ public struct AlbumsTabView: View {
             .padding(.bottom, 118)
         }
         .refreshable {
+            await env.refreshLibraryAndArtwork()
             await loadAlbums()
         }
     }
@@ -430,6 +439,7 @@ public struct AlbumsTabView: View {
             .padding(.bottom, 118)
         }
         .refreshable {
+            await env.refreshLibraryAndArtwork()
             await loadAlbums()
         }
     }

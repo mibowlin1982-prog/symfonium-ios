@@ -52,6 +52,7 @@ public final class AppEnvironment {
     private let artworkDirectory: URL
     private let lastScanDatesDefaultsKey = "com.olien.player.lastScanDates.v1"
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
+    private var artworkBackfillTask: Task<Void, Never>?
     private var inFlightArtworkHashes: Set<String> = []
     private let providerFactory: @Sendable (
         ServerProfile,
@@ -268,11 +269,21 @@ public final class AppEnvironment {
                 database: database,
                 tagReader: HeaderOnlyTagReaderAdapter(
                     provider: provider,
-                    artworkCache: artworkCache
+                    artworkCache: artworkCache,
+                    onArtworkCached: { hash in
+                        Task { @MainActor in
+                            ArtworkRefreshCenter.shared.notifyCached(hash: hash)
+                        }
+                    }
                 ),
                 onProgress: { [weak self] done, total in
                     Task { @MainActor [weak self] in
                         self?.scanStates[serverID] = .scanning(done: done, total: total)
+                    }
+                },
+                onBatchPersisted: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.libraryVersion &+= 1
                     }
                 }
             )
@@ -292,6 +303,49 @@ public final class AppEnvironment {
         await reloadServers()
         for server in servers where server.isEnabled {
             await rescan(serverID: server.id)
+        }
+    }
+
+    /// Reloads library data and cached cover artwork immediately on pull-to-refresh,
+    /// and starts a non-blocking background backfill for albums still missing cached covers.
+    public func refreshLibraryAndArtwork() async {
+        ArtworkRefreshCenter.shared.refreshAll()
+        libraryVersion &+= 1
+        backfillMissingArtworkInBackground()
+    }
+
+    /// Non-blocking backfill that fetches missing cover art (embedded or folder sidecar)
+    /// for up to 60 indexed albums so pulled-down screens populate covers promptly.
+    private func backfillMissingArtworkInBackground() {
+        guard artworkBackfillTask == nil else { return }
+        artworkBackfillTask = Task { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.artworkBackfillTask = nil
+                }
+            }
+            guard let self else { return }
+            let candidates: [Track] = (try? await self.database.dbWriter.read { db in
+                try Track.fetchAll(
+                    db,
+                    sql: """
+                        SELECT * FROM tracks
+                        WHERE artwork_hash IS NOT NULL AND artwork_hash != ''
+                        GROUP BY artwork_hash
+                        ORDER BY added_at DESC
+                        LIMIT 60
+                        """
+                )
+            }) ?? []
+
+            for track in candidates {
+                if Task.isCancelled { break }
+                let hash = self.effectiveArtworkHash(for: track)
+                if self.cachedArtworkURLSync(forHash: hash, size: .grid300) != nil {
+                    continue
+                }
+                _ = await self.artworkURL(for: track, size: .grid300)
+            }
         }
     }
 
@@ -349,6 +403,7 @@ public final class AppEnvironment {
             provider: provider
         )
         if case .cached(let gridURL, let nowPlayingURL, _) = resolution {
+            ArtworkRefreshCenter.shared.notifyCached(hash: hash)
             return size == .grid300 ? gridURL : nowPlayingURL
         }
         return nil
@@ -543,16 +598,55 @@ public final class AppEnvironment {
     }
 }
 
+/// Tracks album hashes already attempted during a single scan pass to avoid fetching the same
+/// embedded or sidecar artwork multiple times for multi-track albums.
+private actor ScanArtworkAttemptTracker {
+    private var attemptedHashes: Set<String> = []
+
+    func shouldAttempt(hash: String) -> Bool {
+        if attemptedHashes.contains(hash) {
+            return false
+        }
+        attemptedHashes.insert(hash)
+        return true
+    }
+
+    func markCompleted(hash: String) {
+        attemptedHashes.insert(hash)
+    }
+}
+
 /// Bridges `HeaderOnlyTagReader` to `IncrementalLibraryScanner`'s `AudioTagReading` protocol
-/// and caches embedded cover art into `ArtworkCache` when present.
+/// and caches embedded or folder sidecar cover art into `ArtworkCache` immediately during scanning.
 private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
     let provider: any RemoteMediaProvider
     let artworkCache: ArtworkCache?
+    let onArtworkCached: (@Sendable (String) -> Void)?
+    let tracker = ScanArtworkAttemptTracker()
     let reader = HeaderOnlyTagReader()
+
+    init(
+        provider: any RemoteMediaProvider,
+        artworkCache: ArtworkCache?,
+        onArtworkCached: (@Sendable (String) -> Void)? = nil
+    ) {
+        self.provider = provider
+        self.artworkCache = artworkCache
+        self.onArtworkCached = onArtworkCached
+    }
 
     func readTags(
         path: String,
         fileSize: Int64?,
+        readRange: @Sendable (Int64, Int) async throws -> Data
+    ) async throws -> ScannedAudioMetadata {
+        try await readTags(path: path, fileSize: fileSize, directoryEntries: [], readRange: readRange)
+    }
+
+    func readTags(
+        path: String,
+        fileSize: Int64?,
+        directoryEntries: [RemoteScanEntry],
         readRange: @Sendable (Int64, Int) async throws -> Data
     ) async throws -> ScannedAudioMetadata {
         let tags = try await reader.readTags(path: path, fileSize: fileSize, provider: provider)
@@ -561,20 +655,46 @@ private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
 
         if let artworkCache {
             let alreadyCached = await artworkCache.cachedArtworkURL(albumHash: artHash, size: .grid300) != nil
-            if !alreadyCached {
-                var embeddedData = tags.coverArtData
-                if embeddedData == nil, let range = tags.coverArtRange {
+            if alreadyCached {
+                await tracker.markCompleted(hash: artHash)
+            } else if await tracker.shouldAttempt(hash: artHash) {
+                var artworkData = tags.coverArtData
+                if artworkData == nil, let range = tags.coverArtRange {
                     let length = Int(min(Int64(8 * 1024 * 1024), max(0, range.upperBound - range.lowerBound)))
                     if length > 0 {
-                        embeddedData = try? await provider.readRange(
+                        artworkData = try? await provider.readRange(
                             path: path,
                             offset: range.lowerBound,
                             length: length
                         )
                     }
                 }
-                if let embeddedData, !embeddedData.isEmpty {
-                    _ = try? await artworkCache.storeArtwork(embeddedData, albumHash: artHash)
+                // Fallback to sidecar cover image already discovered in the same directory (zero extra listDirectory!).
+                if (artworkData == nil || artworkData?.isEmpty == true), !directoryEntries.isEmpty {
+                    let fileEntries = directoryEntries.map {
+                        RemoteFileEntry(
+                            name: $0.name,
+                            path: $0.path,
+                            isDirectory: $0.isDirectory,
+                            size: $0.size,
+                            modifiedAt: $0.modifiedAt,
+                            etag: $0.etag
+                        )
+                    }
+                    if let sidecar = ArtworkCache.findSidecarArtwork(in: fileEntries) {
+                        let maxBytes = 8 * 1024 * 1024
+                        let length = Int(min(Int64(maxBytes), max(1, sidecar.size ?? Int64(maxBytes))))
+                        artworkData = try? await provider.readRange(
+                            path: sidecar.path,
+                            offset: 0,
+                            length: length
+                        )
+                    }
+                }
+                if let artworkData, !artworkData.isEmpty {
+                    if (try? await artworkCache.storeArtwork(artworkData, albumHash: artHash)) != nil {
+                        onArtworkCached?(artHash)
+                    }
                 }
             }
         }

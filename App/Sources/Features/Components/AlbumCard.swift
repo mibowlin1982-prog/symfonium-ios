@@ -1,6 +1,7 @@
 import Core
 import Foundation
 import Indexer
+import Observation
 import SwiftUI
 import UIKit
 
@@ -22,6 +23,43 @@ final class ArtworkMemoryCache: @unchecked Sendable {
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
+
+    func remove(hash: String) {
+        cache.removeObject(forKey: "\(hash)_\(ArtworkSize.grid300.filenameSuffix)" as NSString)
+        cache.removeObject(forKey: "\(hash)_\(ArtworkSize.nowPlaying1000.filenameSuffix)" as NSString)
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+
+/// Broadcasts live artwork cache updates and manual pull-to-refresh invalidations
+/// to all visible `ArtworkImageView` instances without requiring extra view parameters.
+@MainActor
+@Observable
+public final class ArtworkRefreshCenter {
+    public static let shared = ArtworkRefreshCenter()
+    public private(set) var globalVersion: Int = 0
+    private var perHashVersion: [String: Int] = [:]
+
+    private init() {}
+
+    public func version(for hash: String?) -> Int {
+        guard let hash, !hash.isEmpty else { return globalVersion }
+        return globalVersion &+ (perHashVersion[hash] ?? 0)
+    }
+
+    public func notifyCached(hash: String) {
+        guard !hash.isEmpty else { return }
+        ArtworkMemoryCache.shared.remove(hash: hash)
+        perHashVersion[hash, default: 0] &+= 1
+    }
+
+    public func refreshAll() {
+        ArtworkMemoryCache.shared.removeAll()
+        globalVersion &+= 1
+    }
 }
 
 /// Async off-main-thread cached artwork view with smooth monogram fallback.
@@ -33,6 +71,7 @@ public struct ArtworkImageView: View {
     public var urlProvider: (@Sendable () async -> URL?)?
 
     @State private var image: UIImage?
+    @State private var loadedHash: String?
 
     public init(
         artworkHash: String?,
@@ -65,7 +104,8 @@ public struct ArtworkImageView: View {
     }
 
     private var taskID: String {
-        "\(artworkHash ?? "none")_\(size.filenameSuffix)"
+        let ver = ArtworkRefreshCenter.shared.version(for: artworkHash)
+        return "\(artworkHash ?? "none")_\(size.filenameSuffix)_\(ver)"
     }
 
     private var placeholderView: some View {
@@ -87,12 +127,19 @@ public struct ArtworkImageView: View {
     private func loadImage() async {
         guard let hash = artworkHash, !hash.isEmpty else {
             image = nil
+            loadedHash = nil
             return
         }
         let cacheKey = "\(hash)_\(size.filenameSuffix)"
         if let cached = ArtworkMemoryCache.shared.image(for: cacheKey) {
             image = cached
+            loadedHash = hash
             return
+        }
+
+        // Preserve existing artwork while reloading the same hash during pull-to-refresh.
+        if loadedHash != hash {
+            image = nil
         }
 
         let provider = urlProvider
@@ -117,7 +164,10 @@ public struct ArtworkImageView: View {
         }.value
 
         guard !Task.isCancelled else { return }
-        image = loaded
+        if loaded != nil || loadedHash != hash {
+            image = loaded
+            loadedHash = loaded != nil ? hash : nil
+        }
     }
 
     private static func monogram(for title: String) -> String {

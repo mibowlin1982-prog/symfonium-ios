@@ -414,6 +414,58 @@ public struct LibraryToastBanner: View {
     }
 }
 
+/// Compact live scanning progress banner displayed at the top of Library tabs while indexing runs.
+public struct LibraryScanningBanner: View {
+    @Environment(AppEnvironment.self) private var env
+
+    public init() {}
+
+    private var activeScan: (name: String, state: ScanState)? {
+        for server in env.servers {
+            if let state = env.scanStates[server.id], state.isScanning {
+                return (server.name, state)
+            }
+        }
+        return nil
+    }
+
+    public var body: some View {
+        if let active = activeScan {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("正在掃描 \(active.name)…（可先行播放已載入歌曲）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if case let .scanning(done, total) = active.state {
+                        if let total, total > 0 {
+                            Text("已處理 \(done) / \(total) 首")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("已處理 \(done) 個項目")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
+                    .fill(OlienPalette.surface)
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+}
+
 /// Clean empty-state card styled with Olien Player palette.
 public struct LibraryEmptyStateView: View {
     public let systemImage: String

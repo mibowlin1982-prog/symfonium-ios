@@ -103,6 +103,8 @@ public struct ArtistsTabView: View {
 
                 sortAndToolsRow
 
+                LibraryScanningBanner()
+
                 if showFilterBar || hasActiveFilter {
                     filterControlsBar
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -258,18 +260,24 @@ public struct ArtistsTabView: View {
             ProgressView("載入演出者中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if displayedArtists.isEmpty {
-            LibraryEmptyStateView(
-                systemImage: "person.2",
-                title: hasActiveFilter ? "沒有符合條件的演出者" : "尚無演出者",
-                message: hasActiveFilter
-                    ? "請清除篩選條件後再試。"
-                    : "新增媒體源並掃描音樂庫後即可瀏覽演出者。",
-                buttonTitle: hasActiveFilter ? "清除篩選" : (onOpenSettings != nil ? "前往設定" : nil),
-                action: hasActiveFilter ? {
-                    albumArtistsOnly = false
-                    filterText = ""
-                } : onOpenSettings
-            )
+            ScrollView {
+                LibraryEmptyStateView(
+                    systemImage: "person.2",
+                    title: hasActiveFilter ? "沒有符合條件的演出者" : "尚無演出者",
+                    message: hasActiveFilter
+                        ? "請清除篩選條件後再試。"
+                        : "新增媒體源並掃描音樂庫後即可瀏覽演出者。",
+                    buttonTitle: hasActiveFilter ? "清除篩選" : (onOpenSettings != nil ? "前往設定" : nil),
+                    action: hasActiveFilter ? {
+                        albumArtistsOnly = false
+                        filterText = ""
+                    } : onOpenSettings
+                )
+            }
+            .refreshable {
+                await env.refreshLibraryAndArtwork()
+                await loadArtists()
+            }
         } else if isGridView {
             ScrollView {
                 LazyVGrid(columns: threeColumns, spacing: 20) {
@@ -305,6 +313,7 @@ public struct ArtistsTabView: View {
                 .padding(.bottom, 118)
             }
             .refreshable {
+                await env.refreshLibraryAndArtwork()
                 await loadArtists()
             }
         } else {
@@ -354,6 +363,7 @@ public struct ArtistsTabView: View {
                 .padding(.bottom, 118)
             }
             .refreshable {
+                await env.refreshLibraryAndArtwork()
                 await loadArtists()
             }
         }

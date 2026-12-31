@@ -320,6 +320,95 @@ final class ScannerAndSmartPlaylistTests: XCTestCase {
             XCTAssertTrue(tracks.allSatisfy { $0.artistID == artists.first?.id })
         }
     }
+
+    func testIncrementalScannerFlushesBatchesAndPassesSidecarEntries() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let server = ServerProfile(
+            name: "Fast SMB",
+            protocolType: .smb,
+            primaryHost: "192.168.1.10",
+            port: 445,
+            useTLS: false,
+            basePath: "/music"
+        )
+        try await db.dbWriter.write { database in
+            try server.insert(database)
+        }
+
+        var entries: [RemoteScanEntry] = [
+            RemoteScanEntry(name: "cover.jpg", path: "/music/cover.jpg", isDirectory: false, size: 4096)
+        ]
+        for idx in 1...22 {
+            let name = String(format: "%02d Track.flac", idx)
+            entries.append(RemoteScanEntry(name: name, path: "/music/\(name)", isDirectory: false, size: 1024))
+        }
+
+        let source = MockRemoteScanSource(directories: ["/music": entries])
+        let batchCounts = BatchCounter()
+        let sidecarRecorder = SidecarRecorder()
+        let reader = SidecarCapturingTagReader(recorder: sidecarRecorder)
+
+        let scanner = IncrementalLibraryScanner(
+            profile: server,
+            source: source,
+            database: db,
+            tagReader: reader,
+            onBatchPersisted: {
+                let count = (try? await db.dbWriter.read { try Track.fetchCount($0) }) ?? 0
+                await batchCounts.record(count)
+            }
+        )
+
+        let result = try await scanner.scan()
+        XCTAssertEqual(result.addedCount, 22)
+
+        let recordedCounts = await batchCounts.counts
+        XCTAssertGreaterThanOrEqual(recordedCounts.count, 2, "Expected incremental batch flushes during scan")
+        XCTAssertEqual(recordedCounts.last, 22)
+        XCTAssertTrue(recordedCounts.first! < 22, "First batch should flush before all 22 tracks finish")
+
+        let sawCover = await sidecarRecorder.sawSidecarNamed("cover.jpg")
+        XCTAssertTrue(sawCover, "Scanner should pass folder sidecar artwork entries to tag reader")
+    }
+}
+
+private actor BatchCounter {
+    private(set) var counts: [Int] = []
+    func record(_ count: Int) { counts.append(count) }
+}
+
+private actor SidecarRecorder {
+    private var seenNames: Set<String> = []
+    func record(_ names: [String]) { seenNames.formUnion(names) }
+    func sawSidecarNamed(_ name: String) -> Bool { seenNames.contains(name) }
+}
+
+private struct SidecarCapturingTagReader: AudioTagReading {
+    let recorder: SidecarRecorder
+
+    func readTags(
+        path: String,
+        fileSize: Int64?,
+        readRange: @Sendable (Int64, Int) async throws -> Data
+    ) async throws -> ScannedAudioMetadata {
+        ScannedAudioMetadata(title: (path as NSString).lastPathComponent, audioFormat: "FLAC")
+    }
+
+    func readTags(
+        path: String,
+        fileSize: Int64?,
+        directoryEntries: [RemoteScanEntry],
+        readRange: @Sendable (Int64, Int) async throws -> Data
+    ) async throws -> ScannedAudioMetadata {
+        await recorder.record(directoryEntries.map(\.name))
+        let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        return ScannedAudioMetadata(
+            title: name,
+            artist: "Test Artist",
+            album: "Test Album",
+            audioFormat: "FLAC"
+        )
+    }
 }
 
 // MARK: - Test Doubles

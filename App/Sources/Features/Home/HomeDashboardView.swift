@@ -181,6 +181,7 @@ public struct HomeDashboardView: View {
         }
         .background(OlienPalette.background.ignoresSafeArea())
         .refreshable {
+            await env.refreshLibraryAndArtwork()
             await loadData(forceRandomRefresh: true)
         }
         .task(id: env.libraryVersion) {
