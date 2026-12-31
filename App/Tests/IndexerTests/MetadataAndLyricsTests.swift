@@ -287,6 +287,12 @@ final class MetadataAndLyricsTests: XCTestCase {
         } else {
             XCTFail("Expected monogram fallback")
         }
+
+        // Truncated JPEG / PNG must be rejected so half-black covers are never cached
+        XCTAssertFalse(ArtworkCache.isCompleteImageData(Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])))
+        XCTAssertTrue(ArtworkCache.isCompleteImageData(Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9])))
+        XCTAssertFalse(ArtworkCache.isCompleteImageData(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])))
+        XCTAssertTrue(ArtworkCache.isCompleteImageData(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data("IEND".utf8)))
     }
 
     // MARK: - Synthetic Fixture Builders

@@ -148,10 +148,10 @@ public struct NowPlayingView: View {
             let isCompactHeight = safeHeight < 700
             let horizontalMargin: CGFloat = 16
             let maxArtByWidth = max(180, safeWidth - (horizontalMargin * 2))
-            let maxArtByHeight = max(180, safeHeight * (isCompactHeight ? 0.38 : 0.45))
+            let maxArtByHeight = max(180, safeHeight * (isCompactHeight ? 0.36 : 0.41))
             let artworkSize = min(maxArtByWidth, maxArtByHeight)
-            let playButtonSize: CGFloat = isCompactHeight ? 68 : 78
-            let sectionSpacing: CGFloat = isCompactHeight ? 12 : 18
+            let playButtonSize: CGFloat = isCompactHeight ? 66 : 74
+            let sectionSpacing: CGFloat = isCompactHeight ? 10 : 14
 
             ZStack {
                 warmPalette.backgroundGradient
@@ -176,7 +176,8 @@ public struct NowPlayingView: View {
                         transportControls(playSize: playButtonSize)
 
                         bottomIconRow(for: track)
-                            .padding(.top, isCompactHeight ? 2 : 8)
+                            .padding(.top, isCompactHeight ? 6 : 12)
+                            .padding(.bottom, isCompactHeight ? 18 : 34)
                     } else {
                         Spacer()
                         ContentUnavailableView {
@@ -191,7 +192,7 @@ public struct NowPlayingView: View {
                 }
                 .padding(.horizontal, horizontalMargin)
                 .padding(.top, 8)
-                .padding(.bottom, 12)
+                .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

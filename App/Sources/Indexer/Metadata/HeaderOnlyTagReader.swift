@@ -120,11 +120,52 @@ public struct HeaderOnlyTagReader: Sendable {
         }
 
         if Self.looksLikeMP4(headerData) || ext == "m4a" || ext == "mp4" || ext == "alac" || ext == "aac" {
+            // If `moov` starts in header but exceeds initial 128 KB (common when `covr` art is embedded),
+            // fetch the full `moov` atom (up to 4 MB) so tags AND cover art are never truncated.
+            if let moovSpan = Self.locateAtomSpan(named: "moov", in: headerData) {
+                if moovSpan.fullEnd <= Int64(headerData.count) {
+                    return Self.parseMP4(headerData: headerData, tailData: nil, fileSize: resolvedSize, fallbackExtension: ext)
+                }
+                let maxMoovBytes: Int64 = 4 * 1024 * 1024
+                let moovLen = moovSpan.fullEnd - moovSpan.start
+                if moovLen > 0 && moovLen <= maxMoovBytes,
+                   let fullMoov = try? await provider.readRange(path: path, offset: moovSpan.start, length: Int(moovLen)) {
+                    var meta = AudioTagMetadata(codec: ext.isEmpty || ext == "m4a" ? "AAC" : ext.uppercased())
+                    Self.parseMoovAtom(fullMoov[fullMoov.startIndex..<fullMoov.endIndex], into: &meta)
+                    if meta.bitrate == nil, let resolvedSize, resolvedSize > 0, let duration = meta.duration, duration > 0 {
+                        meta.bitrate = Int((Double(resolvedSize) * 8.0 / duration) / 1000.0)
+                    }
+                    return meta
+                }
+                // Fallback: parse metadata safely without emitting truncated cover art.
+                return Self.parseMP4(headerData: headerData, tailData: nil, fileSize: resolvedSize, fallbackExtension: ext)
+            }
+
+            // Otherwise `moov` likely resides at EOF after `mdat`.
             var tailData: Data?
-            if !Self.containsMP4Moov(headerData), let resolvedSize, resolvedSize > Int64(headerData.count) {
+            if let resolvedSize, resolvedSize > Int64(headerData.count) {
                 let tailLength = Int(min(Int64(tailReadSize), resolvedSize - Int64(headerData.count)))
                 let tailOffset = resolvedSize - Int64(tailLength)
-                tailData = try? await provider.readRange(path: path, offset: tailOffset, length: tailLength)
+                if let fetchedTail = try? await provider.readRange(path: path, offset: tailOffset, length: tailLength) {
+                    tailData = fetchedTail
+                    if let moovIdx = Self.findMoovSignature(in: fetchedTail) {
+                        let moovStartInTail = moovIdx - 4
+                        let moovSize = Int64(Self.readUInt32BE(fetchedTail, at: moovStartInTail))
+                        if moovSize > Int64(fetchedTail.count - moovStartInTail) && moovSize <= 4 * 1024 * 1024 {
+                            // Tail read cut off the beginning/end of `moov`; re-read the exact full `moov` atom.
+                            let exactOffset = tailOffset + Int64(moovStartInTail)
+                            if exactOffset >= 0,
+                               let fullMoov = try? await provider.readRange(path: path, offset: exactOffset, length: Int(moovSize)) {
+                                var meta = AudioTagMetadata(codec: ext.isEmpty || ext == "m4a" ? "AAC" : ext.uppercased())
+                                Self.parseMoovAtom(fullMoov[fullMoov.startIndex..<fullMoov.endIndex], into: &meta)
+                                if meta.bitrate == nil, resolvedSize > 0, let duration = meta.duration, duration > 0 {
+                                    meta.bitrate = Int((Double(resolvedSize) * 8.0 / duration) / 1000.0)
+                                }
+                                return meta
+                            }
+                        }
+                    }
+                }
             }
             return Self.parseMP4(headerData: headerData, tailData: tailData, fileSize: resolvedSize, fallbackExtension: ext)
         }
@@ -602,17 +643,53 @@ public struct HeaderOnlyTagReader: Sendable {
         return nil
     }
 
+    private static func locateAtomSpan(named name: String, in data: Data) -> (start: Int64, fullEnd: Int64)? {
+        var cursor = 0
+        while cursor + 8 <= data.count {
+            let rawSize = UInt64(readUInt32BE(data, at: cursor))
+            let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .ascii)
+            let atomSize: UInt64
+            if rawSize == 1 {
+                guard cursor + 16 <= data.count else { break }
+                let hi = UInt64(readUInt32BE(data, at: cursor + 8))
+                let lo = UInt64(readUInt32BE(data, at: cursor + 12))
+                atomSize = (hi << 32) | lo
+            } else if rawSize == 0 {
+                break
+            } else {
+                atomSize = rawSize
+            }
+            guard atomSize >= 8 else { break }
+            if type == name {
+                return (Int64(cursor), Int64(cursor) + Int64(min(atomSize, UInt64(Int64.max - Int64(cursor)))))
+            }
+            guard atomSize <= UInt64(data.count - cursor) else { break }
+            cursor += Int(atomSize)
+        }
+        return nil
+    }
+
     private static func findAtom(named name: String, in data: Data) -> Range<Int>? {
         var cursor = 0
         while cursor + 8 <= data.count {
-            let size = Int(readUInt32BE(data, at: cursor))
+            let rawSize = UInt64(readUInt32BE(data, at: cursor))
             let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .ascii)
-            guard size >= 8 else { break }
-            let end = min(data.count, cursor + size)
+            let atomSize: UInt64
+            if rawSize == 1 {
+                guard cursor + 16 <= data.count else { break }
+                let hi = UInt64(readUInt32BE(data, at: cursor + 8))
+                let lo = UInt64(readUInt32BE(data, at: cursor + 12))
+                atomSize = (hi << 32) | lo
+            } else {
+                atomSize = rawSize
+            }
+            guard atomSize >= 8 else { break }
+            let end = min(data.count, cursor + Int(min(atomSize, UInt64(data.count - cursor))))
             if type == name {
                 return cursor..<end
             }
-            cursor += size
+            guard atomSize <= UInt64(data.count - cursor) else { break }
+            cursor += Int(atomSize)
         }
         return nil
     }
@@ -702,10 +779,12 @@ public struct HeaderOnlyTagReader: Sendable {
         iterateChildAtoms(in: ilst) { type, payload in
             var dataValue: Data.SubSequence?
             var freeformName: String?
+            var isCompleteAtom = true
 
-            iterateChildAtoms(in: payload) { childType, childPayload in
+            iterateChildAtomsWithCompleteness(in: payload) { childType, childPayload, complete in
                 if childType == "data", childPayload.count > 8 {
                     dataValue = childPayload.dropFirst(8)
+                    isCompleteAtom = complete
                 } else if childType == "name", childPayload.count > 4 {
                     freeformName = String(data: Data(childPayload.dropFirst(4)), encoding: .utf8)
                 }
@@ -733,7 +812,8 @@ public struct HeaderOnlyTagReader: Sendable {
                     if disc > 0 { meta.discNumber = meta.discNumber ?? disc }
                 }
             case "covr":
-                if meta.coverArtData == nil {
+                // Only keep embedded cover art when the `covr` atom is completely present (never truncated!).
+                if meta.coverArtData == nil, isCompleteAtom {
                     meta.coverArtData = Data(valueBytes)
                 }
             case "----":
@@ -750,14 +830,26 @@ public struct HeaderOnlyTagReader: Sendable {
         in data: Data.SubSequence,
         visitor: (_ type: String, _ payload: Data.SubSequence) -> Void
     ) {
+        iterateChildAtomsWithCompleteness(in: data) { type, payload, _ in
+            visitor(type, payload)
+        }
+    }
+
+    private static func iterateChildAtomsWithCompleteness(
+        in data: Data.SubSequence,
+        visitor: (_ type: String, _ payload: Data.SubSequence, _ isComplete: Bool) -> Void
+    ) {
         var cursor = data.startIndex
         while cursor + 8 <= data.endIndex {
             let size = Int(readUInt32BE(data, at: cursor))
             let type = String(data: Data(data[(cursor + 4)..<(cursor + 8)]), encoding: .ascii) ?? ""
             guard size >= 8 else { break }
-            let end = min(data.endIndex, cursor + size)
-            visitor(type, data[(cursor + 8)..<end])
-            cursor += size
+            let expectedEnd = cursor + size
+            let isComplete = expectedEnd <= data.endIndex
+            let end = min(data.endIndex, expectedEnd)
+            visitor(type, data[(cursor + 8)..<end], isComplete)
+            if !isComplete { break }
+            cursor = expectedEnd
         }
     }
 

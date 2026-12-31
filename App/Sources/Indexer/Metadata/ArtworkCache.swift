@@ -98,9 +98,56 @@ public actor ArtworkCache {
         return fileManager.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Returns `true` when `data` appears to be a complete, non-truncated JPEG or PNG image.
+    /// Rejects partial embedded `covr`/`APIC` slices that render half-black or half-gray.
+    public nonisolated static func isCompleteImageData(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        let bytes = Array(data.prefix(12))
+        // JPEG: SOI (FF D8) ... EOI (FF D9) near the end
+        if bytes[0] == 0xFF && bytes[1] == 0xD8 {
+            let tail = Array(data.suffix(64))
+            guard tail.count >= 2 else { return false }
+            for i in 0..<(tail.count - 1) {
+                if tail[i] == 0xFF && tail[i + 1] == 0xD9 {
+                    return true
+                }
+            }
+            return false
+        }
+        // PNG: 8-byte signature ... IEND chunk near the end
+        let pngSig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        if bytes.count >= 8 && Array(bytes.prefix(8)) == pngSig {
+            let tail = data.suffix(32)
+            return tail.range(of: Data("IEND".utf8)) != nil
+        }
+        // WebP / other valid container: let ImageIO verify
+        if bytes.count >= 12 && Array(bytes.prefix(4)) == [0x52, 0x49, 0x46, 0x46] && Array(bytes[8..<12]) == [0x57, 0x45, 0x42, 0x50] {
+            return true
+        }
+        return true
+    }
+
+    /// Removes all cached artwork thumbnails (used when repairing corrupt/truncated cache entries).
+    public func purgeAllCachedArtwork() {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for url in contents {
+            try? fileManager.removeItem(at: url)
+        }
+    }
+
     /// Downscales (off the main thread) and writes 300px and 1000px thumbnails to `Caches/Artwork/`.
     @discardableResult
     public func storeArtwork(_ imageData: Data, albumHash: String) async throws -> (gridURL: URL, nowPlayingURL: URL) {
+        guard Self.isCompleteImageData(imageData) else {
+            throw NSError(
+                domain: "com.olien.player.artwork",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Incomplete or truncated artwork image data."]
+            )
+        }
         try ensureCacheDirectoryExists()
 
         let gridURL = fileURL(for: albumHash, size: .grid300)

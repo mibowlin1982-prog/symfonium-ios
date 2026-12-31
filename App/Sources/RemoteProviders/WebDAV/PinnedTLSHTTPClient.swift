@@ -156,23 +156,74 @@ enum PinnedTLSHTTPClient {
         )
         try await sendAll(requestData, on: connBox, queue: queue, timeout: timeout)
 
-        let rawResponse = try await receiveUntilEOF(on: connBox, queue: queue, timeout: timeout)
+        // Read response headers first, then stop as soon as Content-Length (or chunked 0-terminator)
+        // arrives rather than blocking until the server closes the TCP socket.
+        var buffer = Data()
+        let separator = Data("\r\n\r\n".utf8)
+        var sepRange: Range<Data.Index>?
+        while sepRange == nil {
+            let (chunk, isComplete) = try await receiveChunk(on: connBox, queue: queue, timeout: timeout)
+            if let chunk, !chunk.isEmpty {
+                buffer.append(chunk)
+                sepRange = buffer.range(of: separator)
+                if buffer.count > 64 * 1024 && sepRange == nil {
+                    throw RemoteProviderError.connectionFailed("HTTP response headers exceeded 64 KB.")
+                }
+            }
+            if isComplete && sepRange == nil {
+                break
+            }
+        }
         let certSHA = certBox.withLock { $0 }
 
-        guard let separatorRange = rawResponse.range(of: Data("\r\n\r\n".utf8)) else {
+        guard let separatorRange = sepRange else {
             throw RemoteProviderError.connectionFailed("Invalid HTTP response from \(host):\(port).")
         }
 
-        let headData = rawResponse[rawResponse.startIndex..<separatorRange.lowerBound]
-        let bodyData = Data(rawResponse[separatorRange.upperBound...])
+        let headData = buffer[buffer.startIndex..<separatorRange.lowerBound]
+        var bodyData = Data(buffer[separatorRange.upperBound...])
         let parsedHead = try parseResponseHead(headData)
 
         let decodedBody: Data
         if parsedHead.isChunked {
-            decodedBody = try decodeChunkedBody(bodyData)
-        } else if let contentLength = parsedHead.contentLength, contentLength >= 0, bodyData.count > contentLength {
-            decodedBody = Data(bodyData.prefix(contentLength))
+            var finished = false
+            var output = Data()
+            while !finished {
+                let (chunkDecoded, isDone, remainder) = try decodeAvailableChunks(bodyData)
+                if !chunkDecoded.isEmpty { output.append(chunkDecoded) }
+                bodyData = remainder
+                if isDone {
+                    finished = true
+                    break
+                }
+                let (chunk, isComplete) = try await receiveChunk(on: connBox, queue: queue, timeout: timeout)
+                if let chunk, !chunk.isEmpty {
+                    bodyData.append(chunk)
+                }
+                if isComplete {
+                    let (tailDecoded, _, _) = try decodeAvailableChunks(bodyData)
+                    if !tailDecoded.isEmpty { output.append(tailDecoded) }
+                    break
+                }
+            }
+            decodedBody = output
+        } else if let contentLength = parsedHead.contentLength, contentLength >= 0 {
+            while bodyData.count < contentLength {
+                let (chunk, isComplete) = try await receiveChunk(on: connBox, queue: queue, timeout: timeout)
+                if let chunk, !chunk.isEmpty {
+                    bodyData.append(chunk)
+                }
+                if isComplete { break }
+            }
+            decodedBody = bodyData.count > contentLength ? Data(bodyData.prefix(contentLength)) : bodyData
         } else {
+            while true {
+                let (chunk, isComplete) = try await receiveChunk(on: connBox, queue: queue, timeout: timeout)
+                if let chunk, !chunk.isEmpty {
+                    bodyData.append(chunk)
+                }
+                if isComplete { break }
+            }
             decodedBody = bodyData
         }
 

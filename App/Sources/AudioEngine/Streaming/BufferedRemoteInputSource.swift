@@ -255,6 +255,7 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             case invalidState
             case outOfBounds(totalLength: Int64)
             case localDisk(FileHandle)
+            case inBufferForward(waiters: [CheckedContinuation<Void, Never>])
             case remote(oldTask: Task<Void, Never>?, writeHandle: FileHandle?, tempURL: URL?, waiters: [CheckedContinuation<Void, Never>])
         }
 
@@ -270,6 +271,20 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
                 state.readOffset = offset
                 return .localDisk(handle)
             case .remoteStreaming:
+                // Fast-path: forward seek inside already-buffered window avoids cancelling prefetch / network round-trip.
+                if offset >= state.readOffset {
+                    let delta = offset - state.readOffset
+                    if delta == 0 {
+                        return .inBufferForward(waiters: [])
+                    }
+                    if delta < Int64(ringBuffer.availableBytes) {
+                        ringBuffer.skip(count: Int(delta))
+                        state.readOffset = offset
+                        let pending = Array(state.waiters.values)
+                        state.waiters.removeAll()
+                        return .inBufferForward(waiters: pending)
+                    }
+                }
                 let oldTask = state.prefetchTask
                 state.prefetchTask = nil
                 state.isPrefetching = false
@@ -305,6 +320,13 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             throw RemoteProviderError.invalidRange(offset: offset, length: Int(max(0, total)))
         case .localDisk(let handle):
             try handle.seek(toOffset: UInt64(offset))
+        case .inBufferForward(let waiters):
+            for continuation in waiters {
+                continuation.resume()
+            }
+            if ringBuffer.availableBytes < configuration.lowWaterMark {
+                ensurePrefetchRunning()
+            }
         case .remote(let oldTask, let writeHandle, let tempURL, let waiters):
             oldTask?.cancel()
             ringBuffer.reset()
@@ -471,6 +493,7 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
 
     private func runPrefetchLoop(startingAt startOffset: Int64, generation: UInt64) async {
         var nextOffset = startOffset
+        var isFirstChunk = true
 
         while !Task.isCancelled {
             let offsetSnapshot = nextOffset
@@ -493,13 +516,17 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
                 await waitForBufferChange()
             }
 
+            let targetChunkSize = isFirstChunk
+                ? min(configuration.chunkSize, 64 * 1024)
+                : configuration.chunkSize
             let remaining: Int
             let knownTotal = state.withLock { $0.totalLength }
             if knownTotal > 0 {
-                remaining = Int(min(Int64(configuration.chunkSize), knownTotal - nextOffset))
+                remaining = Int(min(Int64(targetChunkSize), knownTotal - nextOffset))
             } else {
-                remaining = configuration.chunkSize
+                remaining = targetChunkSize
             }
+            isFirstChunk = false
 
             if remaining <= 0 {
                 break

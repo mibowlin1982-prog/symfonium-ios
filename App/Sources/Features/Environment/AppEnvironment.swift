@@ -52,6 +52,8 @@ public final class AppEnvironment {
     private let artworkDirectory: URL
     private let lastScanDatesDefaultsKey = "com.olien.player.lastScanDates.v1"
     private let pendingScanIDsDefaultsKey = "com.olien.player.pendingScanIDs.v1"
+    private let artworkSchemaVersionKey = "com.olien.player.artworkSchemaVersion"
+    private let currentArtworkSchemaVersion = 2
     private var pendingScanServerIDs: Set<UUID> = []
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
     private var artworkBackfillTask: Task<Void, Never>?
@@ -111,9 +113,21 @@ public final class AppEnvironment {
         }
 
         Task { [weak self] in
-            await self?.reloadServers()
-            await self?.autoResumeScansIfNeeded()
+            guard let self else { return }
+            await self.migrateArtworkCacheIfNeeded()
+            await self.reloadServers()
+            await self.autoResumeScansIfNeeded()
         }
+    }
+
+    /// Wipes legacy truncated/colliding artwork thumbnails once after upgrading to v2 artwork hashing.
+    private func migrateArtworkCacheIfNeeded() async {
+        let savedVersion = UserDefaults.standard.integer(forKey: artworkSchemaVersionKey)
+        guard savedVersion < currentArtworkSchemaVersion else { return }
+        await artworkCache.purgeAllCachedArtwork()
+        ArtworkRefreshCenter.shared.refreshAll()
+        UserDefaults.standard.set(currentArtworkSchemaVersion, forKey: artworkSchemaVersionKey)
+        AppLogger.shared.info("Artwork", "Purged legacy artwork cache for v\(currentArtworkSchemaVersion) complete-image migration.")
     }
 
     // MARK: - Server Management
@@ -700,8 +714,15 @@ private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
         readRange: @Sendable (Int64, Int) async throws -> Data
     ) async throws -> ScannedAudioMetadata {
         let tags = try await reader.readTags(path: path, fileSize: fileSize, provider: provider)
-        let resolvedAlbumArtist = tags.albumArtist ?? tags.artist
-        let artHash = ArtworkCache.albumHash(albumTitle: tags.album, albumArtist: resolvedAlbumArtist)
+        let parentDir = (path as NSString).deletingLastPathComponent
+        let folderName = (parentDir as NSString).lastPathComponent
+        let trimmedAlbum = tags.album?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAlbum = (trimmedAlbum?.isEmpty == false ? trimmedAlbum! : nil)
+            ?? (folderName.isEmpty || folderName == "/" ? nil : folderName)
+        let trimmedArtist = (tags.albumArtist ?? tags.artist)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAlbumArtist = (trimmedArtist?.isEmpty == false ? trimmedArtist! : nil)
+            ?? (resolvedAlbum.map { _ in "folder:\(parentDir)" })
+        let artHash = ArtworkCache.albumHash(albumTitle: resolvedAlbum, albumArtist: resolvedAlbumArtist)
 
         if let artworkCache {
             let alreadyCached = await artworkCache.cachedArtworkURL(albumHash: artHash, size: .grid300) != nil
