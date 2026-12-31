@@ -160,6 +160,7 @@ public struct PlayerWarmPalette: Sendable, Equatable {
     }
 
     /// Fallback palette derived from `SymfoniumThemeEngine`'s extracted palette.
+    @MainActor
     public static func fromThemeEngine(_ themeEngine: SymfoniumThemeEngine) -> PlayerWarmPalette {
         fromBaseColor(themeEngine.palette.surfaceAccent)
     }
