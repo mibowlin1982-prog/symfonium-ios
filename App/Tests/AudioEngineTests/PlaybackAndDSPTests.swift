@@ -217,7 +217,7 @@ final class PlaybackAndDSPTests: XCTestCase {
         )
     }
 
-    func testMediaArtworkRequestHandlerSafeOnBackgroundQueue() {
+    func testMediaArtworkRequestHandlerSafeOnBackgroundQueue() async {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))
         let image = renderer.image { ctx in
             UIColor.systemBlue.setFill()
@@ -226,12 +226,12 @@ final class PlaybackAndDSPTests: XCTestCase {
         let artwork = NowPlayingBridge.makeMediaArtwork(for: image)
         let fetched = OSAllocatedUnfairLock(initialState: false)
         let exp = expectation(description: "Background artwork fetch")
-        DispatchQueue.global(qos: .background).async {
+        DispatchQueue.global(qos: .userInitiated).async {
             let result = artwork.image(at: CGSize(width: 16, height: 16))
             fetched.withLock { $0 = (result != nil) }
             exp.fulfill()
         }
-        wait(for: [exp], timeout: 5.0)
+        await fulfillment(of: [exp], timeout: 5.0)
         XCTAssertTrue(fetched.withLock { $0 })
     }
 }

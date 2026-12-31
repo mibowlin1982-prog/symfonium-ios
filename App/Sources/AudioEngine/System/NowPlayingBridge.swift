@@ -133,17 +133,10 @@ public final class NowPlayingBridge {
 
     // MARK: - Nonisolated MediaPlayer Callback Builders
 
-    private struct SendableUIImage: @unchecked Sendable {
-        let image: UIImage
-    }
-
     /// Creates an `MPMediaItemArtwork` outside `@MainActor` isolation so `MediaPlayer`'s
     /// background dispatch queue can invoke `requestHandler` without triggering `dispatch_assert_queue` traps.
     nonisolated public static func makeMediaArtwork(for image: UIImage) -> MPMediaItemArtwork {
-        let box = SendableUIImage(image: image)
-        return MPMediaItemArtwork(boundsSize: image.size) { _ in
-            box.image
-        }
+        makeThreadSafeMediaArtwork(image)
     }
 
     nonisolated private static func addRemoteTarget(
@@ -151,6 +144,19 @@ public final class NowPlayingBridge {
         handler: @escaping @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus
     ) -> Any {
         command.addTarget(handler: handler)
+    }
+}
+
+private struct SendableMediaArtworkImage: @unchecked Sendable {
+    let image: UIImage
+}
+
+/// Top-level nonisolated helper ensuring the `MPMediaItemArtwork` `requestHandler` closure
+/// never inherits `@MainActor` isolation checks in Swift 6.
+private func makeThreadSafeMediaArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+    let box = SendableMediaArtworkImage(image: image)
+    return MPMediaItemArtwork(boundsSize: image.size) { _ in
+        box.image
     }
 }
 
