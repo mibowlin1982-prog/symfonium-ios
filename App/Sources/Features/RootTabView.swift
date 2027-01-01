@@ -11,7 +11,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
     case albums
     case artists
     case songs
-    case queue
+    case playlists
 
     public var id: Int { rawValue }
 
@@ -21,7 +21,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
         case .albums: return "專輯"
         case .artists: return "演出者"
         case .songs: return "歌曲"
-        case .queue: return "佇列"
+        case .playlists: return "播放清單"
         }
     }
 
@@ -31,7 +31,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
         case .albums: return "record.circle"
         case .artists: return selected ? "person.3.fill" : "person.3"
         case .songs: return "music.note"
-        case .queue: return "list.bullet.indent"
+        case .playlists: return "music.note.list"
         }
     }
 }
@@ -54,6 +54,7 @@ public struct RootTabView: View {
     @State private var isSearchPresented = false
     @State private var isCastPresented = false
     @State private var isFoldersPresented = false
+    @State private var isQueuePresented = false
 
     private let artworkDirectory: URL
 
@@ -131,6 +132,14 @@ public struct RootTabView: View {
                     }
             }
         }
+        .sheet(isPresented: $isQueuePresented) {
+            QueueTabView(
+                onOpenSettings: openSettings,
+                onOpenSearch: openSearch,
+                onOpenCast: openCast
+            )
+            .presentationDragIndicator(.visible)
+        }
     }
 
     // MARK: - Tab Content
@@ -151,7 +160,7 @@ public struct RootTabView: View {
                         selectedTab = .songs
                     },
                     onOpenQueueTab: {
-                        selectedTab = .queue
+                        isQueuePresented = true
                     },
                     onOpenFolders: {
                         isFoldersPresented = true
@@ -190,8 +199,8 @@ public struct RootTabView: View {
                 onOpenCast: openCast
             )
 
-        case .queue:
-            QueueTabView(
+        case .playlists:
+            PlaylistsTabView(
                 onOpenSettings: openSettings,
                 onOpenSearch: openSearch,
                 onOpenCast: openCast
