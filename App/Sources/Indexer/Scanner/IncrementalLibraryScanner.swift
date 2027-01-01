@@ -692,11 +692,13 @@ public actor IncrementalLibraryScanner {
             guard let first = members.first else { continue }
 
             let distinctExplicitAlbumArtists = Set(members.compactMap { $0.explicitAlbumArtist.map(normalizeGroupKey) })
+            let allHaveSameExplicitAlbumArtist = members.allSatisfy { $0.explicitAlbumArtist != nil }
+                && distinctExplicitAlbumArtists.count == 1
             let distinctTrackArtists = Set(members.map { $0.trackArtistKey })
-            let isMergedCompilation = distinctTrackArtists.count > 1 && distinctExplicitAlbumArtists.count != 1
+            let isMergedCompilation = distinctTrackArtists.count > 1 && !allHaveSameExplicitAlbumArtist
 
             let resolvedAlbumArtist: String
-            if distinctExplicitAlbumArtists.count == 1,
+            if allHaveSameExplicitAlbumArtist,
                let shared = members.compactMap(\.explicitAlbumArtist).first {
                 resolvedAlbumArtist = shared
             } else if isMergedCompilation {
