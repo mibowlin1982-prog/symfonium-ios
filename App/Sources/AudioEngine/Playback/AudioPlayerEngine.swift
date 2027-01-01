@@ -203,15 +203,39 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 
 /// Thread-safe context retained for the full lifetime of an `AudioFileID` / `ExtAudioFileRef`
 /// callback session so `clientData` is never freed before `AudioFileClose`.
+/// Caches probed header segments (up to 2 MB total across up to 32 disjoint regions) so
+/// MP4/M4A `AudioFileOpenWithCallbacks` probing completes in ~2 HTTP requests instead of 10+.
 private final class RemoteReadContext: @unchecked Sendable {
+    struct CachedSegment {
+        let offset: Int64
+        let data: Data
+        var endOffset: Int64 { offset + Int64(data.count) }
+    }
+
     let source: BufferedRemoteInputSource
-    let headCacheLimit = 128 * 1024
+    let probeBlockSize = 64 * 1024
+    let maxCachedBytes = 2 * 1024 * 1024
+    let maxSegments = 32
     private let lock = NSLock()
-    private var headCache = Data()
+    private var segments: [CachedSegment] = []
+    private var totalCachedBytes = 0
     private var logCount = 0
+    private var isProbingHeader = true
 
     init(source: BufferedRemoteInputSource) {
         self.source = source
+    }
+
+    func finishHeaderProbe() {
+        lock.lock()
+        isProbingHeader = false
+        lock.unlock()
+    }
+
+    func isHeaderProbeActive() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isProbingHeader
     }
 
     func nextLogIndexIfAllowed(limit: Int = 16) -> Int? {
@@ -222,31 +246,37 @@ private final class RemoteReadContext: @unchecked Sendable {
         return logCount
     }
 
-    func readFromHeadCache(position: Int64, length: Int, into dst: UnsafeMutablePointer<UInt8>) -> Bool {
+    func readFromCache(position: Int64, length: Int, into dst: UnsafeMutablePointer<UInt8>) -> Bool {
         guard position >= 0, length > 0 else { return false }
+        let reqEnd = position + Int64(length)
         lock.lock()
         defer { lock.unlock() }
-        let end = position + Int64(length)
-        guard end <= Int64(headCache.count) else { return false }
-        let startIdx = Int(position)
-        let endIdx = startIdx + length
-        headCache[startIdx..<endIdx].copyBytes(to: dst, count: length)
-        return true
+        for seg in segments {
+            if position >= seg.offset && reqEnd <= seg.endOffset {
+                let relStart = Int(position - seg.offset)
+                let startIdx = seg.data.startIndex + relStart
+                seg.data[startIdx..<(startIdx + length)].copyBytes(to: dst, count: length)
+                return true
+            }
+        }
+        return false
     }
 
-    func appendHeadCacheIfContiguous(at position: Int64, bytes: UnsafePointer<UInt8>, count: Int) {
-        guard position >= 0, count > 0 else { return }
+    func storeSegment(at offset: Int64, bytes: UnsafePointer<UInt8>, count: Int) {
+        guard offset >= 0, count > 0, count <= maxCachedBytes else { return }
+        let segData = Data(bytes: bytes, count: count)
         lock.lock()
         defer { lock.unlock() }
-        let currentLen = Int64(headCache.count)
-        guard currentLen < Int64(headCacheLimit),
-              position <= currentLen,
-              position + Int64(count) > currentLen else { return }
-        let skip = Int(currentLen - position)
-        let available = count - skip
-        let toCopy = min(available, headCacheLimit - headCache.count)
-        if toCopy > 0 {
-            headCache.append(bytes.advanced(by: skip), count: toCopy)
+        let newEnd = offset + Int64(count)
+        // Skip if fully covered by an existing segment.
+        if segments.contains(where: { offset >= $0.offset && newEnd <= $0.endOffset }) {
+            return
+        }
+        segments.append(CachedSegment(offset: offset, data: segData))
+        totalCachedBytes += count
+        while (totalCachedBytes > maxCachedBytes || segments.count > maxSegments), !segments.isEmpty {
+            let removed = segments.removeFirst()
+            totalCachedBytes -= removed.data.count
         }
     }
 }
@@ -332,19 +362,45 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 
             let dst = buffer.assumingMemoryBound(to: UInt8.self)
 
-            // Serve header probes from the in-memory head cache once loaded.
-            if context.readFromHeadCache(position: position, length: clampedRequest, into: dst) {
+            // Serve header probes from the in-memory segment cache once loaded.
+            if context.readFromCache(position: position, length: clampedRequest, into: dst) {
                 actualCount.pointee = UInt32(clampedRequest)
                 return noErr
             }
+
+            // During header probing, fetch a full 64 KB block into the segment cache on cache miss
+            // so adjacent 8-byte MP4 box probes hit RAM instead of making 10+ HTTP round-trips.
+            let shouldPrefetchBlock = context.isHeaderProbeActive() && clampedRequest < context.probeBlockSize
+            let targetReadLength: Int
+            if shouldPrefetchBlock {
+                if total > 0 {
+                    targetReadLength = Int(min(Int64(context.probeBlockSize), total - position))
+                } else {
+                    targetReadLength = context.probeBlockSize
+                }
+            } else {
+                targetReadLength = clampedRequest
+            }
+
+            let scratch: UnsafeMutablePointer<UInt8>
+            let allocatedScratch: UnsafeMutablePointer<UInt8>?
+            if targetReadLength > clampedRequest {
+                let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: targetReadLength)
+                scratch = buf
+                allocatedScratch = buf
+            } else {
+                scratch = dst
+                allocatedScratch = nil
+            }
+            defer { allocatedScratch?.deallocate() }
 
             // Loop until ALL requested bytes are delivered (or true EOF).
             // Returning fewer bytes than requested causes AudioFileOpenWithCallbacks to fail with 'dta?'.
             var totalCopied = 0
 
-            while totalCopied < clampedRequest {
+            while totalCopied < targetReadLength {
                 let curPos = position + Int64(totalCopied)
-                let need = clampedRequest - totalCopied
+                let need = targetReadLength - totalCopied
 
                 if curPos != source.currentOffset {
                     let sig = BoundedSignal()
@@ -358,13 +414,8 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                     }
                 }
 
-                let immediate = source.read(into: dst.advanced(by: totalCopied), count: need)
+                let immediate = source.read(into: scratch.advanced(by: totalCopied), count: need)
                 if immediate > 0 {
-                    context.appendHeadCacheIfContiguous(
-                        at: curPos,
-                        bytes: UnsafePointer(dst.advanced(by: totalCopied)),
-                        count: immediate
-                    )
                     totalCopied += immediate
                     continue
                 }
@@ -390,7 +441,11 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                 }
                 if let err = errBox.withLock({ $0 }) {
                     AppLogger.shared.error("AudioEngine", "Remote readAsync error at offset \(curPos): \(err.localizedDescription)")
-                    actualCount.pointee = UInt32(totalCopied)
+                    let delivered = min(totalCopied, clampedRequest)
+                    if allocatedScratch != nil && delivered > 0 {
+                        dst.update(from: scratch, count: delivered)
+                    }
+                    actualCount.pointee = UInt32(delivered)
                     return kAudioFileUnspecifiedError
                 }
                 let data = dataBox.withLock { $0 }
@@ -398,17 +453,20 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                     break
                 }
                 let copyCount = min(data.count, need)
-                data.copyBytes(to: dst.advanced(by: totalCopied), count: copyCount)
-                context.appendHeadCacheIfContiguous(
-                    at: curPos,
-                    bytes: UnsafePointer(dst.advanced(by: totalCopied)),
-                    count: copyCount
-                )
+                data.copyBytes(to: scratch.advanced(by: totalCopied), count: copyCount)
                 totalCopied += copyCount
             }
 
-            actualCount.pointee = UInt32(totalCopied)
-            if totalCopied > 0 {
+            if totalCopied > 0 && context.isHeaderProbeActive() {
+                context.storeSegment(at: position, bytes: UnsafePointer(scratch), count: totalCopied)
+            }
+
+            let delivered = min(totalCopied, clampedRequest)
+            if allocatedScratch != nil && delivered > 0 {
+                dst.update(from: scratch, count: delivered)
+            }
+            actualCount.pointee = UInt32(delivered)
+            if delivered > 0 {
                 return noErr
             }
             return source.isAtEOF ? kAudioFileEndOfFileError : kAudioFileUnspecifiedError
@@ -516,6 +574,8 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         if seekZeroStatus != noErr {
             AppLogger.shared.warning("AudioEngine", "ExtAudioFileSeek(0) after ClientDataFormat returned \(formatOSStatus(seekZeroStatus))")
         }
+        // Header probing is complete; switch to linear streaming mode (no extra 64 KB prefetch allocations).
+        readContext.finishHeaderProbe()
 
         var totalFrames: Int64 = 0
         var frameSize = UInt32(MemoryLayout<Int64>.size)
@@ -597,9 +657,18 @@ public final class AudioPlayerEngine {
     public private(set) var playbackRate: Float = 1.0
     public private(set) var activeReplayGain: ReplayGainResult = .unity
     public private(set) var isCastActive: Bool = false
+    public private(set) var isCastPlaying: Bool = false
 
     /// Called whenever `currentTrack` changes (including auto-advance / next / previous / stop).
     public var onTrackChanged: (@MainActor (Track?) -> Void)?
+
+    /// Optional Chromecast transport hooks wired by `CastSessionCoordinator`.
+    public var onCastLoadQueue: (@MainActor (_ startPosition: TimeInterval) async -> Void)?
+    public var onCastPlayPause: (@MainActor () -> Void)?
+    public var onCastPause: (@MainActor () -> Void)?
+    public var onCastSeek: (@MainActor (_ position: TimeInterval) -> Void)?
+    public var onCastNext: (@MainActor () -> Void)?
+    public var onCastPrevious: (@MainActor () -> Void)?
 
     private let audioEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
@@ -620,6 +689,7 @@ public final class AudioPlayerEngine {
     private let decodeQueue = DispatchQueue(label: "com.olien.player.audio.decode", qos: .userInitiated)
     private var progressTimer: Task<Void, Never>?
     private var seekOffsetSeconds: TimeInterval = 0
+    private var trackStartPlayerSampleTime: AVAudioFramePosition = 0
     private var isEngineConfigured = false
 
     public init(
@@ -665,6 +735,10 @@ public final class AudioPlayerEngine {
     }
 
     public func pause() {
+        if isCastActive {
+            onCastPause?()
+            return
+        }
         guard playbackState == .playing || playbackState == .buffering else { return }
         playerNode.pause()
         playbackState = .paused
@@ -715,6 +789,10 @@ public final class AudioPlayerEngine {
     }
 
     public func togglePlayPause() {
+        if isCastActive {
+            onCastPlayPause?()
+            return
+        }
         switch playbackState {
         case .playing, .buffering:
             pause()
@@ -732,6 +810,19 @@ public final class AudioPlayerEngine {
             stop()
             return
         }
+        if isCastActive {
+            currentTrack = next.track
+            elapsedTime = 0
+            seekOffsetSeconds = 0
+            duration = next.track.duration
+            onTrackChanged?(next.track)
+            if let onCastNext {
+                onCastNext()
+            } else {
+                await onCastLoadQueue?(0)
+            }
+            return
+        }
         await loadAndPlay(item: next)
     }
 
@@ -741,16 +832,37 @@ public final class AudioPlayerEngine {
             return
         }
         guard let prev = queue.moveToPrevious() else { return }
+        if isCastActive {
+            currentTrack = prev.track
+            elapsedTime = 0
+            seekOffsetSeconds = 0
+            duration = prev.track.duration
+            onTrackChanged?(prev.track)
+            if let onCastPrevious {
+                onCastPrevious()
+            } else {
+                await onCastLoadQueue?(0)
+            }
+            return
+        }
         await loadAndPlay(item: prev)
     }
 
     public func seek(to time: TimeInterval) async {
-        guard let item = queue.currentItem, let inputSource = activeInputSource else { return }
         let clampedTime = max(0, min(time, duration > 0 ? duration : time))
+        if isCastActive {
+            seekOffsetSeconds = clampedTime
+            elapsedTime = clampedTime
+            onCastSeek?(clampedTime)
+            return
+        }
+        guard let item = queue.currentItem, let inputSource = activeInputSource else { return }
         seekOffsetSeconds = clampedTime
+        trackStartPlayerSampleTime = 0
         elapsedTime = clampedTime
 
         decodeCancelToken?.cancel()
+        gaplessScheduler.invalidatePrepared()
         playerNode.stop()
 
         do {
@@ -770,11 +882,12 @@ public final class AudioPlayerEngine {
             }
             let running = audioEngine.isRunning
             engineRunningBox.withLock { $0 = running }
-            startDecodeLoop(decoder: decoder, itemID: item.id)
+            startDecodeLoop(decoder: decoder, inputSource: inputSource, itemID: item.id)
             if playbackState == .playing {
                 playerNode.play()
             }
             syncNowPlaying(rate: playbackState == .playing ? Double(playbackRate) : 0.0)
+            evaluateGaplessIfNeeded()
         } catch {
             AppLogger.shared.error("AudioEngine", "seek(\(clampedTime)) failed: \(error.localizedDescription)")
             playbackState = .error(error.localizedDescription)
@@ -798,8 +911,11 @@ public final class AudioPlayerEngine {
         activeArtworkImage = nil
         currentTrack = nil
         elapsedTime = 0
+        seekOffsetSeconds = 0
+        trackStartPlayerSampleTime = 0
         duration = 0
         bufferProgress = 0
+        isCastPlaying = false
         playbackState = .idle
         nowPlayingBridge.updateNowPlaying(track: nil, elapsedTime: 0, duration: 0, playbackRate: 0)
         onTrackChanged?(nil)
@@ -807,27 +923,53 @@ public final class AudioPlayerEngine {
 
     // MARK: - Chromecast Handoff Hooks
 
-    /// Pauses local audio engine when a Chromecast session connects so playback continues on Cast.
+    /// Pauses and tears down local decoding when a Chromecast session connects so playback
+    /// runs exclusively on Chromecast (no phantom local decoding or drift on disconnect).
     public func handleCastDidConnect() {
+        loadGeneration &+= 1
         isCastActive = true
-        if playbackState == .playing || playbackState == .buffering {
-            playerNode.pause()
-        }
+        isCastPlaying = true
+        decodeCancelToken?.cancel()
+        decodeCancelToken = nil
+        progressTimer?.cancel()
+        progressTimer = nil
+        gaplessScheduler.invalidatePrepared()
+        playerNode.stop()
+        activeDecoder = nil
+        activeInputSource?.close()
+        activeInputSource = nil
         playbackState = .casted
         syncNowPlaying(rate: 0.0)
     }
 
-    /// Resumes local playback at `position` (if provided) when a Chromecast session disconnects.
+    /// Updates UI-visible track, elapsed time, duration, and play state from Chromecast status updates.
+    public func applyRemoteCastState(
+        track: Track?,
+        elapsedTime remoteElapsed: TimeInterval,
+        duration remoteDuration: TimeInterval,
+        isPlaying: Bool
+    ) {
+        guard isCastActive else { return }
+        if let track, track.id != currentTrack?.id {
+            currentTrack = track
+            onTrackChanged?(track)
+        }
+        self.elapsedTime = max(0, remoteElapsed)
+        if remoteDuration > 0 {
+            self.duration = remoteDuration
+        }
+        self.isCastPlaying = isPlaying
+    }
+
+    /// Resumes local playback cleanly for the *current* queue item at `position` when Chromecast disconnects.
     public func handleCastDidDisconnect(resumeAt position: TimeInterval?) async {
         isCastActive = false
-        guard currentTrack != nil else {
+        isCastPlaying = false
+        guard let item = queue.currentItem else {
             playbackState = .idle
             return
         }
-        if let position {
-            await seek(to: position)
-        }
-        resume()
+        await loadAndPlay(item: item, startAt: max(0, position ?? elapsedTime))
     }
 
     // MARK: - Internal Engine & Decoding
@@ -879,11 +1021,12 @@ public final class AudioPlayerEngine {
         nowPlayingBridge.registerRemoteCommands()
     }
 
-    private func loadAndPlay(item: QueueItem) async {
+    private func loadAndPlay(item: QueueItem, startAt initialPosition: TimeInterval = 0) async {
         loadGeneration &+= 1
         let myGeneration = loadGeneration
 
         decodeCancelToken?.cancel()
+        gaplessScheduler.invalidatePrepared()
         playerNode.stop()
         activeDecoder = nil
         activeInputSource?.close()
@@ -891,13 +1034,24 @@ public final class AudioPlayerEngine {
 
         currentTrack = item.track
         activeArtworkImage = nil
-        elapsedTime = 0
-        seekOffsetSeconds = 0
+        elapsedTime = max(0, initialPosition)
+        seekOffsetSeconds = max(0, initialPosition)
+        trackStartPlayerSampleTime = 0
         bufferProgress = 0
         duration = item.track.duration
-        playbackState = .loading
         applyReplayGainToMixer()
         onTrackChanged?(item.track)
+
+        // When casting to Chromecast, hand off directly to Cast without opening local decoding!
+        if isCastActive {
+            playbackState = .casted
+            isCastPlaying = true
+            AppLogger.shared.info("Cast", "Switching active Cast queue to '\(item.track.title)' (startPos=\(String(format: "%.1f", initialPosition))s)")
+            await onCastLoadQueue?(max(0, initialPosition))
+            return
+        }
+
+        playbackState = .loading
 
         AppLogger.shared.step(
             "AudioEngine",
@@ -944,6 +1098,9 @@ public final class AudioPlayerEngine {
             guard loadGeneration == myGeneration else {
                 return
             }
+            if initialPosition > 0, decoder.supportsSeeking {
+                try? decoder.seek(toSeconds: initialPosition)
+            }
             activeDecoder = decoder
             if decoder.durationSeconds > 0 {
                 duration = decoder.durationSeconds
@@ -957,12 +1114,13 @@ public final class AudioPlayerEngine {
             engineRunningBox.withLock { $0 = running }
 
             AppLogger.shared.step("AudioEngine", "Step 6: starting decode loop & playerNode.play")
-            startDecodeLoop(decoder: decoder, itemID: item.id)
+            startDecodeLoop(decoder: decoder, inputSource: inputSource, itemID: item.id)
             if !isCastActive {
                 playerNode.play()
                 playbackState = .playing
                 AppLogger.shared.step("AudioEngine", "Step 7: syncing NowPlaying")
                 syncNowPlaying(rate: Double(playbackRate))
+                evaluateGaplessIfNeeded()
             } else {
                 playbackState = .casted
             }
@@ -979,12 +1137,30 @@ public final class AudioPlayerEngine {
 
     private func makeDecoder(for track: Track, inputSource: BufferedRemoteInputSource) async throws -> any PCMTrackDecoder {
         let canonical = self.canonicalFormat
+        let openQueue = self.openQueue
+        let cache = self.offlineCacheManager
+        return try await Self.makeDecoderStatic(
+            for: track,
+            inputSource: inputSource,
+            canonicalFormat: canonical,
+            offlineCacheManager: cache,
+            openQueue: openQueue
+        )
+    }
+
+    nonisolated private static func makeDecoderStatic(
+        for track: Track,
+        inputSource: BufferedRemoteInputSource,
+        canonicalFormat: AVAudioFormat,
+        offlineCacheManager: OfflineCacheManager?,
+        openQueue: DispatchQueue
+    ) async throws -> any PCMTrackDecoder {
         if let localURL = await offlineCacheManager?.cachedFileURL(for: track) {
             AppLogger.shared.step("AudioEngine", "Decoding from offline cache: \(localURL.lastPathComponent)")
             return try await withCheckedThrowingContinuation { continuation in
                 openQueue.async {
                     do {
-                        let decoder = try SFBLocalTrackDecoder(url: localURL, canonicalFormat: canonical)
+                        let decoder = try SFBLocalTrackDecoder(url: localURL, canonicalFormat: canonicalFormat)
                         continuation.resume(returning: decoder)
                     } catch {
                         continuation.resume(throwing: error)
@@ -1002,7 +1178,7 @@ public final class AudioPlayerEngine {
                 do {
                     let decoder = try RemoteStreamTrackDecoder(
                         remoteSource: inputSource,
-                        canonicalFormat: canonical,
+                        canonicalFormat: canonicalFormat,
                         fileTypeHint: hint
                     )
                     continuation.resume(returning: decoder)
@@ -1013,44 +1189,130 @@ public final class AudioPlayerEngine {
         }
     }
 
-    private func startDecodeLoop(decoder: any PCMTrackDecoder, itemID: UUID) {
+    /// Runs continuous sample-accurate PCM decoding on `decodeQueue`.
+    /// Uses 1-buffer lookahead + synchronous `PreparedNextDecoderBox` handoff so when Track A
+    /// hits EOF, Track B's sample 0 is scheduled directly behind Track A's final sample on the
+    /// exact same running `AVAudioPlayerNode` with 0.000 ms gap.
+    private func startDecodeLoop(
+        decoder initialDecoder: any PCMTrackDecoder,
+        inputSource initialInputSource: BufferedRemoteInputSource,
+        itemID initialItemID: UUID
+    ) {
         decodeCancelToken?.cancel()
         let token = DecodeCancelToken()
         decodeCancelToken = token
 
-        let format = decoder.outputFormat
+        let format = initialDecoder.outputFormat
         let frameCapacity: AVAudioFrameCount = 8192
         let playerNode = self.playerNode
         let engineRunningBox = self.engineRunningBox
+        let nextDecoderBox = self.gaplessScheduler.nextDecoderBox
 
         decodeQueue.async { [weak self] in
             let gate = InFlightBufferGate(limit: 4)
-            var didEmitError: String?
-            var totalFramesDecoded: Int64 = 0
+            var currentItemID = initialItemID
+            var currentDecoder: any PCMTrackDecoder = initialDecoder
+            var currentInputSource: BufferedRemoteInputSource = initialInputSource
+            var currentTrackStartSampleTime: AVAudioFramePosition = 0
+            var currentTrackFramesDecoded: AVAudioFramePosition = 0
             var loggedFirstBuffer = false
+            var pendingBuffer: AVAudioPCMBuffer?
+            var didEmitError: String?
 
             while !token.isCancelled {
-                guard gate.waitForSlot(isCancelled: { token.isCancelled }) else {
-                    break
-                }
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity) else {
-                    gate.releaseSlot()
                     didEmitError = "無法建立音訊緩衝區。"
                     break
                 }
                 do {
-                    try decoder.decode(into: buffer)
+                    try currentDecoder.decode(into: buffer)
                 } catch {
-                    gate.releaseSlot()
                     didEmitError = error.localizedDescription
                     AppLogger.shared.error("AudioEngine", "Decode loop error: \(error.localizedDescription)")
                     break
                 }
+
                 if buffer.frameLength == 0 {
-                    gate.releaseSlot()
+                    // Exact EOF of current track. Check synchronously if the next track's decoder is ready!
+                    if let nextEntry = nextDecoderBox.consumeIfMatching(sourceItemID: currentItemID) {
+                        let nextStartSample = currentTrackStartSampleTime + currentTrackFramesDecoded
+                        let prevTrackFrames = currentTrackFramesDecoded
+                        let nextItemID = nextEntry.queueItemID
+                        let nextTrack = nextEntry.track
+                        let nextSource = nextEntry.inputSource
+                        let nextDecoder = nextEntry.decoder
+
+                        AppLogger.shared.info(
+                            "Gapless",
+                            "Zero-gap handoff queued: prevFrames=\(prevTrackFrames) nextStartSample=\(nextStartSample) format=\(nextTrack.audioFormat)"
+                        )
+
+                        // Schedule Track A's final buffer with an exact completion callback that flips
+                        // UI / NowPlaying / ReplayGain metadata at the exact nanosecond Track B begins.
+                        if let finalBuf = pendingBuffer {
+                            pendingBuffer = nil
+                            guard gate.waitForSlot(isCancelled: { token.isCancelled }) else { break }
+                            guard !token.isCancelled, engineRunningBox.withLock({ $0 }) else {
+                                gate.releaseSlot()
+                                break
+                            }
+                            playerNode.scheduleBuffer(finalBuf) {
+                                gate.releaseSlot()
+                                guard !token.isCancelled else { return }
+                                Task { @MainActor [weak self] in
+                                    guard !token.isCancelled else { return }
+                                    self?.handleGaplessBoundaryReached(
+                                        queueItemID: nextItemID,
+                                        track: nextTrack,
+                                        inputSource: nextSource,
+                                        decoder: nextDecoder,
+                                        startSampleTime: nextStartSample
+                                    )
+                                }
+                            }
+                        } else {
+                            Task { @MainActor [weak self] in
+                                guard !token.isCancelled else { return }
+                                self?.handleGaplessBoundaryReached(
+                                    queueItemID: nextItemID,
+                                    track: nextTrack,
+                                    inputSource: nextSource,
+                                    decoder: nextDecoder,
+                                    startSampleTime: nextStartSample
+                                )
+                            }
+                        }
+
+                        // Immediately continue loop on the next track's decoder with zero pause!
+                        currentItemID = nextItemID
+                        currentDecoder = nextDecoder
+                        currentInputSource = nextSource
+                        currentTrackStartSampleTime = nextStartSample
+                        currentTrackFramesDecoded = 0
+                        loggedFirstBuffer = false
+                        // Keep strong ref alive until overwritten.
+                        _ = currentInputSource
+                        continue
+                    }
+
+                    // No pre-opened next decoder ready; flush last buffer and fall back cleanly.
+                    if let finalBuf = pendingBuffer {
+                        pendingBuffer = nil
+                        if gate.waitForSlot(isCancelled: { token.isCancelled }),
+                           !token.isCancelled,
+                           engineRunningBox.withLock({ $0 }) {
+                            playerNode.scheduleBuffer(finalBuf) {
+                                gate.releaseSlot()
+                            }
+                        } else {
+                            gate.releaseSlot()
+                        }
+                    }
                     break
                 }
-                totalFramesDecoded += Int64(buffer.frameLength)
+
+                // Valid decoded PCM frames arrived.
+                currentTrackFramesDecoded += AVAudioFramePosition(buffer.frameLength)
                 if !loggedFirstBuffer {
                     loggedFirstBuffer = true
                     AppLogger.shared.step(
@@ -1058,46 +1320,116 @@ public final class AudioPlayerEngine {
                         "First decoded buffer: frames=\(buffer.frameLength) sr=\(Int(format.sampleRate)) ch=\(format.channelCount)"
                     )
                 }
-                // Never call scheduleBuffer on a stopped engine — prevents ObjC NSException crashes.
-                guard !token.isCancelled, engineRunningBox.withLock({ $0 }) else {
-                    gate.releaseSlot()
-                    break
-                }
 
-                playerNode.scheduleBuffer(buffer) {
-                    gate.releaseSlot()
+                // Schedule the previously held buffer now that we know it isn't the final EOF buffer.
+                if let readyBuf = pendingBuffer {
+                    guard gate.waitForSlot(isCancelled: { token.isCancelled }) else { break }
+                    guard !token.isCancelled, engineRunningBox.withLock({ $0 }) else {
+                        gate.releaseSlot()
+                        break
+                    }
+                    playerNode.scheduleBuffer(readyBuf) {
+                        gate.releaseSlot()
+                    }
                 }
+                pendingBuffer = buffer
             }
 
             if !token.isCancelled {
+                if let leftover = pendingBuffer,
+                   didEmitError == nil,
+                   gate.waitForSlot(isCancelled: { token.isCancelled }),
+                   !token.isCancelled,
+                   engineRunningBox.withLock({ $0 }) {
+                    playerNode.scheduleBuffer(leftover) {
+                        gate.releaseSlot()
+                    }
+                }
                 gate.waitUntilDrained(timeoutSeconds: 3.0)
+                let finishedItemID = currentItemID
+                let totalDecoded = currentTrackFramesDecoded
                 if let errMessage = didEmitError {
                     Task { @MainActor [weak self] in
-                        guard let self, self.queue.currentItem?.id == itemID else { return }
+                        guard let self, self.queue.currentItem?.id == finishedItemID else { return }
                         self.playbackState = .error(errMessage)
                     }
-                } else if totalFramesDecoded == 0 {
+                } else if totalDecoded == 0 {
                     AppLogger.shared.error("AudioEngine", "Decoder returned 0 frames without error — halting instead of auto-skipping queue.")
                     Task { @MainActor [weak self] in
-                        guard let self, self.queue.currentItem?.id == itemID else { return }
+                        guard let self, self.queue.currentItem?.id == finishedItemID else { return }
                         self.playbackState = .error("解碼器未輸出音訊資料 (0 frames)")
                     }
                 } else {
                     Task { @MainActor [weak self] in
-                        await self?.handleTrackDecodeCompleted(for: itemID)
+                        await self?.handleTrackDecodeCompleted(for: finishedItemID)
                     }
                 }
             }
         }
     }
 
+    private func handleGaplessBoundaryReached(
+        queueItemID: UUID,
+        track: Track,
+        inputSource: BufferedRemoteInputSource,
+        decoder: any PCMTrackDecoder,
+        startSampleTime: AVAudioFramePosition
+    ) {
+        guard !isCastActive else { return }
+        // Advance the queue safely; if user manually jumped elsewhere in the meantime, ignore.
+        if queue.currentItem?.id != queueItemID {
+            _ = queue.advanceToNext(forAutoAdvance: true)
+        }
+        gaplessScheduler.acknowledgeBoxConsumed(queueItemID: queueItemID)
+
+        activeInputSource = inputSource
+        activeDecoder = decoder
+        currentTrack = track
+        activeArtworkImage = nil
+        seekOffsetSeconds = 0
+        trackStartPlayerSampleTime = startSampleTime
+        elapsedTime = 0
+        bufferProgress = 0
+        duration = decoder.durationSeconds > 0 ? decoder.durationSeconds : track.duration
+        playbackState = .playing
+        applyReplayGainToMixer()
+        onTrackChanged?(track)
+        syncNowPlaying(rate: Double(playbackRate))
+        evaluateGaplessIfNeeded()
+        AppLogger.shared.info("Gapless", "Seamless boundary reached for '\(track.title)' (startSample=\(startSampleTime))")
+    }
+
     private func handleTrackDecodeCompleted(for itemID: UUID) async {
-        guard queue.currentItem?.id == itemID else { return }
+        guard !isCastActive, queue.currentItem?.id == itemID else { return }
         guard let nextItem = queue.advanceToNext(forAutoAdvance: true) else {
             stop()
             return
         }
         await loadAndPlay(item: nextItem)
+    }
+
+    private func evaluateGaplessIfNeeded() {
+        guard !isCastActive, playbackState == .playing else { return }
+        let canonical = self.canonicalFormat
+        let openQueue = self.openQueue
+        let cache = self.offlineCacheManager
+        gaplessScheduler.evaluatePrebufferWithDecoder(
+            elapsed: elapsedTime,
+            duration: duration,
+            queue: queue,
+            prebufferLeadSeconds: 25.0,
+            providerResolver: providerResolver,
+            offlineCacheManager: cache,
+            decoderFactory: { track, source in
+                try await Self.makeDecoderStatic(
+                    for: track,
+                    inputSource: source,
+                    canonicalFormat: canonical,
+                    offlineCacheManager: cache,
+                    openQueue: openQueue
+                )
+            }
+        )
     }
 
     private func startProgressMonitor() {
@@ -1106,6 +1438,7 @@ public final class AudioPlayerEngine {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self else { return }
+                guard !self.isCastActive else { continue }
                 if let source = self.activeInputSource, source.totalLength > 0 {
                     let bufferedEnd = source.currentOffset + Int64(source.bufferedBytes)
                     self.bufferProgress = min(1.0, max(0.0, Double(bufferedEnd) / Double(source.totalLength)))
@@ -1115,15 +1448,10 @@ public final class AudioPlayerEngine {
                    let nodeTime = self.playerNode.lastRenderTime,
                    let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime),
                    playerTime.sampleTime >= 0 {
-                    let current = self.seekOffsetSeconds + (Double(playerTime.sampleTime) / max(1, playerTime.sampleRate))
+                    let relativeSamples = max(0, playerTime.sampleTime - self.trackStartPlayerSampleTime)
+                    let current = self.seekOffsetSeconds + (Double(relativeSamples) / max(1, playerTime.sampleRate))
                     self.elapsedTime = max(0, current)
-                    self.gaplessScheduler.evaluatePrebuffer(
-                        elapsed: self.elapsedTime,
-                        duration: self.duration,
-                        queue: self.queue,
-                        providerResolver: self.providerResolver,
-                        offlineCacheManager: self.offlineCacheManager
-                    )
+                    self.evaluateGaplessIfNeeded()
                     self.syncNowPlaying(rate: Double(self.playbackRate))
                 }
             }

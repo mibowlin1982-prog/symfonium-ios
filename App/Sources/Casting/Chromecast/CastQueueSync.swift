@@ -12,7 +12,8 @@ public enum CastQueueSync {
     public static func makeMediaInformation(
         for track: Track,
         streamURL: URL,
-        artworkURL: URL?
+        artworkURL: URL?,
+        customData: [String: String]? = nil
     ) -> GCKMediaInformation {
         let metadata = GCKMediaMetadata(metadataType: .musicTrack)
         metadata.setString(track.title, forKey: kGCKMetadataKeyTitle)
@@ -44,6 +45,9 @@ public enum CastQueueSync {
         builder.streamType = .buffered
         builder.streamDuration = max(0, track.duration)
         builder.metadata = metadata
+        if let customData {
+            builder.customData = customData
+        }
         return builder.build()
     }
 
@@ -79,7 +83,8 @@ public enum CastQueueSync {
             let mediaInfo = makeMediaInformation(
                 for: item.track,
                 streamURL: streamURL,
-                artworkURL: artworkURL
+                artworkURL: artworkURL,
+                customData: ["queueItemID": item.id.uuidString]
             )
 
             let itemBuilder = GCKMediaQueueItemBuilder()

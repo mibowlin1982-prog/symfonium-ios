@@ -130,7 +130,10 @@ public struct NowPlayingView: View {
     }
 
     private var isPlayingOrBuffering: Bool {
-        engine.playbackState == .playing || engine.playbackState == .buffering
+        if engine.isCastActive {
+            return engine.isCastPlaying
+        }
+        return engine.playbackState == .playing || engine.playbackState == .buffering
     }
 
     private var showWakingNASBadge: Bool {

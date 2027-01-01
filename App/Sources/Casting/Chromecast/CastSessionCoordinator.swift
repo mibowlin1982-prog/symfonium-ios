@@ -68,10 +68,35 @@ public final class CastSessionCoordinator {
 
         Self.configureCastContext()
         attachSessionObservers()
+        if let audioEngine {
+            wireCastCallbacks(to: audioEngine)
+        }
     }
 
     public func attachAudioEngine(_ engine: AudioPlayerEngine) {
         self.audioEngine = engine
+        wireCastCallbacks(to: engine)
+    }
+
+    private func wireCastCallbacks(to engine: AudioPlayerEngine) {
+        engine.onCastLoadQueue = { [weak self] startPosition in
+            await self?.syncCurrentQueueToCast(startPosition: startPosition)
+        }
+        engine.onCastPlayPause = { [weak self] in
+            self?.togglePlayPause()
+        }
+        engine.onCastPause = { [weak self] in
+            self?.pause()
+        }
+        engine.onCastSeek = { [weak self] position in
+            self?.seek(to: position)
+        }
+        engine.onCastNext = { [weak self] in
+            self?.skipToNext()
+        }
+        engine.onCastPrevious = { [weak self] in
+            self?.skipToPrevious()
+        }
     }
 
     // MARK: - Discovery & Connection
@@ -138,10 +163,12 @@ public final class CastSessionCoordinator {
     }
 
     public func skipToNext() {
+        currentStreamPosition = 0
         observedRemoteMediaClient?.queueNextItem()
     }
 
     public func skipToPrevious() {
+        currentStreamPosition = 0
         observedRemoteMediaClient?.queuePreviousItem()
     }
 
@@ -152,30 +179,36 @@ public final class CastSessionCoordinator {
     }
 
     /// Loads the current `AudioPlayerEngine` queue onto the active Cast session.
-    public func syncCurrentQueueToCast() async {
+    /// - Parameter startPosition: Explicit play position (e.g. `0` when user taps a new song);
+    ///   defaults to `audioEngine.elapsedTime` when handing off an active local session.
+    public func syncCurrentQueueToCast(startPosition: TimeInterval? = nil) async {
         guard let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession,
               let remoteClient = session.remoteMediaClient,
               let audioEngine else {
             return
         }
 
-        let startPosition = audioEngine.elapsedTime
+        let resolvedStartPosition = max(0, startPosition ?? audioEngine.elapsedTime)
         let (items, startIndex) = await CastQueueSync.buildQueueItems(
             from: audioEngine.queue,
             proxy: proxy,
-            startPosition: startPosition
+            startPosition: resolvedStartPosition
         )
 
         guard !items.isEmpty else { return }
 
         let options = GCKMediaQueueLoadOptions()
         options.startIndex = startIndex
-        options.playPosition = max(0, startPosition)
+        options.playPosition = resolvedStartPosition
         options.repeatMode = CastQueueSync.castRepeatMode(
             repeatMode: audioEngine.queue.repeatMode,
             isShuffled: audioEngine.queue.isShuffled
         )
 
+        AppLogger.shared.info(
+            "Cast",
+            "Loading \(items.count) items onto Cast '\(connectedDeviceName ?? "Chromecast")' (startIndex=\(startIndex), startPos=\(String(format: "%.1f", resolvedStartPosition))s)"
+        )
         remoteClient.queueLoad(items, with: options)
     }
 
@@ -221,7 +254,7 @@ public final class CastSessionCoordinator {
             do {
                 _ = try await proxy.start()
                 isProxyRunning = true
-                await syncCurrentQueueToCast()
+                await syncCurrentQueueToCast(startPosition: nil)
                 startPositionSyncTimer()
                 syncNowPlayingInfo()
             } catch {
@@ -265,6 +298,25 @@ public final class CastSessionCoordinator {
         if let duration = mediaStatus.mediaInformation?.streamDuration, duration > 0 {
             currentDuration = duration
         }
+
+        let isPlaying = (mediaStatus.playerState == .playing || mediaStatus.playerState == .buffering)
+        var syncedTrack: Track?
+        if let audioEngine,
+           let customData = mediaStatus.mediaInformation?.customData as? [String: Any],
+           let idStr = customData["queueItemID"] as? String,
+           let itemID = UUID(uuidString: idStr),
+           let idx = audioEngine.queue.items.firstIndex(where: { $0.id == itemID }) {
+            if audioEngine.queue.currentIndex != idx {
+                audioEngine.queue.jump(to: idx)
+            }
+            syncedTrack = audioEngine.queue.items[idx].track
+        }
+        audioEngine?.applyRemoteCastState(
+            track: syncedTrack,
+            elapsedTime: currentStreamPosition,
+            duration: currentDuration,
+            isPlaying: isPlaying
+        )
         syncNowPlayingInfo()
     }
 
@@ -284,6 +336,13 @@ public final class CastSessionCoordinator {
                     return
                 }
                 self.currentStreamPosition = client.approximateStreamPosition()
+                let isPlaying = (self.playerState == .playing || self.playerState == .buffering)
+                self.audioEngine?.applyRemoteCastState(
+                    track: nil,
+                    elapsedTime: self.currentStreamPosition,
+                    duration: self.currentDuration,
+                    isPlaying: isPlaying
+                )
                 self.syncNowPlayingInfo()
             }
         }
