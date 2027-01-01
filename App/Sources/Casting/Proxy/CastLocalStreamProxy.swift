@@ -276,6 +276,29 @@ public enum CastHTTPRequestParser {
     }
 }
 
+/// Candidate network interface discovered when selecting a LAN IPv4 address for local streaming.
+public struct CastNetworkInterfaceCandidate: Sendable, Equatable {
+    public let name: String
+    public let ipv4: String
+    public let isUp: Bool
+    public let isRunning: Bool
+    public let isLoopback: Bool
+
+    public init(
+        name: String,
+        ipv4: String,
+        isUp: Bool,
+        isRunning: Bool = true,
+        isLoopback: Bool = false
+    ) {
+        self.name = name
+        self.ipv4 = ipv4
+        self.isUp = isUp
+        self.isRunning = isRunning
+        self.isLoopback = isLoopback
+    }
+}
+
 /// Active endpoint details returned when `CastLocalStreamProxy` starts.
 public struct CastProxyEndpoint: Sendable, Equatable {
     public let host: String
@@ -316,6 +339,11 @@ public enum CastProxyError: Error, Sendable, Equatable, LocalizedError {
 public actor CastLocalStreamProxy {
     public static let streamChunkSize = 256 * 1024
     private static let maxHeaderBytes = 16 * 1024
+    private static let listenerStartTimeout: DispatchTimeInterval = .seconds(5)
+    private static let headerReceiveTimeout: DispatchTimeInterval = .seconds(10)
+    private static let gracefulCloseTimeout: DispatchTimeInterval = .seconds(2)
+    private static let maxEmptyHeaderReads = 3
+    private static let remoteReadRetryDelayNanoseconds: UInt64 = 250_000_000
 
     private let offlineCacheManager: OfflineCacheManager?
     private let artworkCache: ArtworkCache?
@@ -324,7 +352,9 @@ public actor CastLocalStreamProxy {
     private let networkQueue = DispatchQueue(label: "com.symfonium.castproxy.network", qos: .userInitiated)
 
     private var listener: NWListener?
+    private var pendingStartTask: Task<CastProxyEndpoint, Error>?
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
+    private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var registeredTracks: [UUID: Track] = [:]
     private var currentEndpoint: CastProxyEndpoint?
 
@@ -350,21 +380,44 @@ public actor CastLocalStreamProxy {
 
     // MARK: - Lifecycle
 
-    /// Starts the proxy on an ephemeral port bound strictly to the active Wi-Fi IPv4 address (`en0`).
-    /// Generates a fresh per-session random UUID token.
+    /// Starts the proxy on an ephemeral port bound strictly to the active LAN IPv4 address (preferring `en0` Wi-Fi).
+    /// Coalesces concurrent callers, enforces a startup timeout, and generates a fresh per-session random UUID token.
     @discardableResult
     public func start() async throws -> CastProxyEndpoint {
         if let existing = currentEndpoint, listener != nil {
             return existing
         }
+        if let pending = pendingStartTask {
+            return try await pending.value
+        }
 
+        let startTask = Task<CastProxyEndpoint, Error> {
+            try await self.performStart()
+        }
+        pendingStartTask = startTask
+        defer { pendingStartTask = nil }
+
+        return try await startTask.value
+    }
+
+    private func performStart() async throws -> CastProxyEndpoint {
+        let resolvedLAN = Self.activeLANInterface()
         guard let wifiIP = interfaceAddressProvider(), !wifiIP.isEmpty else {
+            AppLogger.shared.warning("CastProxy", "No active LAN/Wi-Fi IPv4 interface available for proxy")
             throw CastProxyError.wifiInterfaceUnavailable
         }
 
+        let isLoopbackTestIP = wifiIP.hasPrefix("127.")
+        let matchedInterfaceName: String? = (resolvedLAN?.ipv4 == wifiIP) ? resolvedLAN?.name : nil
+
         let parameters = NWParameters.tcp
-        parameters.requiredInterfaceType = .wifi
-        parameters.prohibitedInterfaceTypes = [.cellular, .loopback]
+        parameters.allowLocalEndpointReuse = true
+        if !isLoopbackTestIP {
+            parameters.prohibitedInterfaceTypes = [.cellular, .loopback]
+            if matchedInterfaceName == nil || matchedInterfaceName == "en0" {
+                parameters.requiredInterfaceType = .wifi
+            }
+        }
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host(wifiIP),
             port: .any
@@ -374,25 +427,34 @@ public actor CastLocalStreamProxy {
         do {
             nwListener = try NWListener(using: parameters)
         } catch {
+            AppLogger.shared.error("CastProxy", "Failed to create NWListener on \(wifiIP) (iface=\(matchedInterfaceName ?? "custom")): \(error.localizedDescription)")
             throw CastProxyError.listenerFailed(error.localizedDescription)
+        }
+
+        // Cancel any lingering listener before installing the new one.
+        if let previous = self.listener {
+            previous.stateUpdateHandler = nil
+            previous.newConnectionHandler = nil
+            previous.cancel()
         }
 
         let token = UUID().uuidString
         self.listener = nwListener
 
         let boundPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            final class ResumeBox: @unchecked Sendable {
-                private var resumed = false
-                private let lock = NSLock()
-                func resumeOnce(_ block: () -> Void) {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !resumed else { return }
-                    resumed = true
-                    block()
+            let box = OnceContinuationBox()
+            let timeoutWork = DispatchWorkItem { [weak self] in
+                box.resumeOnce {
+                    AppLogger.shared.error("CastProxy", "NWListener timed out waiting for ready on \(wifiIP) (iface=\(matchedInterfaceName ?? "custom"))")
+                    nwListener.cancel()
+                    continuation.resume(
+                        throwing: CastProxyError.listenerFailed("Timed out waiting for listener on \(wifiIP)")
+                    )
+                    Task { await self?.stop() }
                 }
             }
-            let box = ResumeBox()
+            box.setTimeout(timeoutWork)
+            self.networkQueue.asyncAfter(deadline: .now() + Self.listenerStartTimeout, execute: timeoutWork)
 
             nwListener.stateUpdateHandler = { [weak self] state in
                 switch state {
@@ -405,7 +467,10 @@ public actor CastLocalStreamProxy {
                             continuation.resume(throwing: CastProxyError.listenerFailed("Ephemeral port unavailable"))
                         }
                     }
+                case .waiting(let error):
+                    AppLogger.shared.warning("CastProxy", "NWListener waiting on \(wifiIP): \(error.localizedDescription)")
                 case .failed(let error):
+                    AppLogger.shared.error("CastProxy", "NWListener failed on \(wifiIP): \(error.localizedDescription)")
                     box.resumeOnce {
                         continuation.resume(throwing: CastProxyError.listenerFailed(error.localizedDescription))
                     }
@@ -430,15 +495,24 @@ public actor CastLocalStreamProxy {
 
         let endpoint = CastProxyEndpoint(host: wifiIP, port: boundPort, sessionToken: token)
         self.currentEndpoint = endpoint
+        AppLogger.shared.info("CastProxy", "Started on \(endpoint.baseURLString) (iface=\(matchedInterfaceName ?? "custom"))")
         return endpoint
     }
 
-    /// Stops the proxy listener, cancels all active connections, and clears the session token.
+    /// Stops the proxy listener, cancels all active connections & tasks, and clears the session token.
     public func stop() {
+        let cancelledTasks = activeTasks.count
+        let cancelledConnections = activeConnections.count
+
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
+
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
 
         for connection in activeConnections.values {
             connection.cancel()
@@ -446,6 +520,10 @@ public actor CastLocalStreamProxy {
         activeConnections.removeAll()
         registeredTracks.removeAll()
         currentEndpoint = nil
+
+        if cancelledTasks > 0 || cancelledConnections > 0 {
+            AppLogger.shared.info("CastProxy", "Stopped (cancelledConns=\(cancelledConnections), cancelledTasks=\(cancelledTasks))")
+        }
     }
 
     // MARK: - Track Registration & URL Construction
@@ -475,7 +553,7 @@ public actor CastLocalStreamProxy {
         switch ext.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() {
         case "flac":
             return "audio/flac"
-        case "m4a", "mp4", "alac", "aac":
+        case "m4a", "m4b", "mp4", "alac", "aac":
             return "audio/mp4"
         case "mp3":
             return "audio/mpeg"
@@ -483,6 +561,8 @@ public actor CastLocalStreamProxy {
             return "audio/wav"
         case "ogg", "oga", "opus":
             return "audio/ogg"
+        case "webm", "weba":
+            return "audio/webm"
         case "aiff", "aif":
             return "audio/aiff"
         case "jpg", "jpeg":
@@ -558,10 +638,12 @@ public actor CastLocalStreamProxy {
                     ("Content-Type", mimeType),
                     ("Content-Length", "\(length)"),
                     ("Accept-Ranges", "bytes"),
+                    ("Access-Control-Allow-Origin", "*"),
                     ("Connection", "close")
                 ]
             )
-            return (header, CastByteRange(start: 0, end: max(0, length - 1), totalLength: length))
+            let range = length > 0 ? CastByteRange(start: 0, end: length - 1, totalLength: length) : nil
+            return (header, range)
 
         case .partial(let byteRange):
             let header = CastHTTPResponseHeader(
@@ -572,6 +654,7 @@ public actor CastLocalStreamProxy {
                     ("Content-Length", "\(byteRange.contentLength)"),
                     ("Content-Range", byteRange.contentRangeHeader),
                     ("Accept-Ranges", "bytes"),
+                    ("Access-Control-Allow-Origin", "*"),
                     ("Connection", "close")
                 ]
             )
@@ -591,47 +674,120 @@ public actor CastLocalStreamProxy {
         }
     }
 
-    /// Returns the active Wi-Fi (`en0`) IPv4 address on iOS, or `nil` if unavailable.
-    public nonisolated static func activeWiFiIPv4Address() -> String? {
+    /// Returns `true` if `ip` is a valid IPv4 address suitable for LAN binding
+    /// (excludes `0.0.0.0/8`, loopback `127.0.0.0/8`, link-local `169.254.0.0/16`, and multicast/reserved `>=224`).
+    public nonisolated static func isRoutableLANIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var octets: [UInt8] = []
+        octets.reserveCapacity(4)
+        for part in parts {
+            guard !part.isEmpty, let value = UInt8(part) else { return false }
+            octets.append(value)
+        }
+        if octets[0] == 0 || octets[0] == 127 || octets[0] >= 224 {
+            return false
+        }
+        if octets[0] == 169 && octets[1] == 254 {
+            return false
+        }
+        return true
+    }
+
+    /// Returns `true` if `ip` is an RFC1918 private LAN IPv4 address (`10/8`, `172.16/12`, `192.168/16`).
+    public nonisolated static func isPrivateLANIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        guard let o0 = UInt8(parts[0]),
+              let o1 = UInt8(parts[1]),
+              UInt8(parts[2]) != nil,
+              UInt8(parts[3]) != nil else {
+            return false
+        }
+        if o0 == 10 { return true }
+        if o0 == 172 && (16...31).contains(o1) { return true }
+        if o0 == 192 && o1 == 168 { return true }
+        return false
+    }
+
+    /// Selects the best LAN IPv4 interface from discovered candidates.
+    /// Priority: `en0` private IPv4 > `en0` routable IPv4 > other `en*` private IPv4 > other `en*` routable IPv4.
+    /// Rejects down/non-running/loopback/VPN/cellular/link-local/unspecified candidates.
+    public nonisolated static func selectBestLANInterface(
+        from candidates: [CastNetworkInterfaceCandidate]
+    ) -> CastNetworkInterfaceCandidate? {
+        let eligible = candidates.filter { candidate in
+            candidate.isUp
+                && candidate.isRunning
+                && !candidate.isLoopback
+                && candidate.name.hasPrefix("en")
+                && isRoutableLANIPv4(candidate.ipv4)
+        }
+        if let en0Private = eligible.first(where: { $0.name == "en0" && isPrivateLANIPv4($0.ipv4) }) {
+            return en0Private
+        }
+        if let en0Any = eligible.first(where: { $0.name == "en0" }) {
+            return en0Any
+        }
+        if let otherPrivate = eligible.first(where: { isPrivateLANIPv4($0.ipv4) }) {
+            return otherPrivate
+        }
+        return eligible.first
+    }
+
+    /// Returns the best active LAN IPv4 interface (preferring Wi-Fi `en0`).
+    public nonisolated static func activeLANInterface() -> CastNetworkInterfaceCandidate? {
         var ifaddrPointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrPointer) == 0, let firstAddr = ifaddrPointer else {
             return nil
         }
         defer { freeifaddrs(ifaddrPointer) }
 
+        var candidates: [CastNetworkInterfaceCandidate] = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = cursor {
             let interface = current.pointee
             let flags = Int32(interface.ifa_flags)
             let isUp = (flags & IFF_UP) != 0
+            let isRunning = (flags & IFF_RUNNING) != 0
             let isLoopback = (flags & IFF_LOOPBACK) != 0
 
-            if isUp, !isLoopback,
-               let addr = interface.ifa_addr,
+            if let addr = interface.ifa_addr,
                addr.pointee.sa_family == UInt8(AF_INET) {
                 let name = String(cString: interface.ifa_name)
-                if name == "en0" {
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    let result = getnameinfo(
-                        addr,
-                        socklen_t(addr.pointee.sa_len),
-                        &hostname,
-                        socklen_t(hostname.count),
-                        nil,
-                        0,
-                        NI_NUMERICHOST
-                    )
-                    if result == 0 {
-                        let ip = String(cString: hostname)
-                        if !ip.isEmpty {
-                            return ip
-                        }
+                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let result = getnameinfo(
+                    addr,
+                    socklen_t(addr.pointee.sa_len),
+                    &hostname,
+                    socklen_t(hostname.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                )
+                if result == 0 {
+                    let ip = String(cString: hostname)
+                    if !ip.isEmpty {
+                        candidates.append(
+                            CastNetworkInterfaceCandidate(
+                                name: name,
+                                ipv4: ip,
+                                isUp: isUp,
+                                isRunning: isRunning,
+                                isLoopback: isLoopback
+                            )
+                        )
                     }
                 }
             }
             cursor = interface.ifa_next
         }
-        return nil
+        return selectBestLANInterface(from: candidates)
+    }
+
+    /// Returns the active Wi-Fi (`en0`) / LAN IPv4 address on iOS, or `nil` if unavailable.
+    public nonisolated static func activeWiFiIPv4Address() -> String? {
+        activeLANInterface()?.ipv4
     }
 
     // MARK: - Connection Handling
@@ -650,19 +806,25 @@ public actor CastLocalStreamProxy {
         }
         connection.start(queue: networkQueue)
 
-        Task {
-            await processConnection(connection, key: key)
+        let task = Task { [weak self] in
+            await self?.processConnection(connection, key: key)
         }
+        activeTasks[key] = task
     }
 
     private func removeConnection(key: ObjectIdentifier) {
         activeConnections.removeValue(forKey: key)
+        activeTasks.removeValue(forKey: key)
     }
 
     private func processConnection(_ connection: NWConnection, key: ObjectIdentifier) async {
+        var sentResponse = false
         defer {
-            connection.cancel()
+            activeTasks.removeValue(forKey: key)
             activeConnections.removeValue(forKey: key)
+            if !sentResponse {
+                connection.cancel()
+            }
         }
 
         guard let requestData = await receiveHTTPHeader(from: connection),
@@ -671,60 +833,88 @@ public actor CastLocalStreamProxy {
         }
 
         guard request.method == .get || request.method == .head else {
-            await sendData(Self.buildMethodNotAllowedResponseHeader().serialized(), on: connection)
+            AppLogger.shared.warning("CastProxy", "Rejected method \(request.method.rawValue)")
+            sentResponse = await sendData(Self.buildMethodNotAllowedResponseHeader().serialized(), on: connection)
+            if sentResponse {
+                await finishConnection(connection)
+                connection.cancel()
+            }
             return
         }
 
         // Enforce per-session token on every route.
         guard Self.validateToken(request.route.token, expectedToken: currentEndpoint?.sessionToken) else {
-            await sendData(Self.buildForbiddenResponseHeader().serialized(), on: connection)
+            AppLogger.shared.warning("CastProxy", "Rejected unauthorized \(request.method.rawValue) request (403)")
+            sentResponse = await sendData(Self.buildForbiddenResponseHeader().serialized(), on: connection)
+            if sentResponse {
+                await finishConnection(connection)
+                connection.cancel()
+            }
             return
         }
 
         switch request.route {
         case .stream(_, let trackID, let fileExtension):
-            await handleStreamRequest(request, trackID: trackID, fileExtension: fileExtension, on: connection)
+            sentResponse = await handleStreamRequest(request, trackID: trackID, fileExtension: fileExtension, on: connection)
         case .artwork(_, let albumHash):
-            await handleArtworkRequest(request, albumHash: albumHash, on: connection)
+            sentResponse = await handleArtworkRequest(request, albumHash: albumHash, on: connection)
         case .notFound:
-            await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
+            AppLogger.shared.warning("CastProxy", "Route not found for \(request.method.rawValue)")
+            sentResponse = await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
         }
+
+        if sentResponse && !Task.isCancelled {
+            await finishConnection(connection)
+        }
+        connection.cancel()
     }
 
+    @discardableResult
     private func handleStreamRequest(
         _ request: CastHTTPRequest,
         trackID: UUID,
         fileExtension: String,
         on connection: NWConnection
-    ) async {
+    ) async -> Bool {
         guard let track = registeredTracks[trackID] else {
-            await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
-            return
+            AppLogger.shared.warning("CastProxy", "Stream track not registered (404)")
+            return await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
         }
 
-        let mimeType = Self.mimeType(forExtension: fileExtension.isEmpty ? Self.normalizedFileExtension(for: track) : fileExtension)
+        let rangeHeader = request.headerValue(for: "range")
+        let effectiveExt = fileExtension.isEmpty ? Self.normalizedFileExtension(for: track) : fileExtension
+        let mimeType = Self.mimeType(forExtension: effectiveExt)
 
-        // 1. Check OfflineCacheManager first.
+        // 1. Check OfflineCacheManager first (open handle BEFORE sending headers to prevent truncated 200/206).
         if let cachedURL = await offlineCacheManager?.cachedFileURL(for: track),
            let totalLength = localFileSize(at: cachedURL) {
-            let (header, byteRange) = Self.buildStreamResponseHeader(
-                method: request.method,
-                rangeHeader: request.headerValue(for: "range"),
-                totalLength: totalLength,
-                mimeType: mimeType
-            )
-            await sendData(header.serialized(), on: connection)
-
-            if request.method == .get, let byteRange, totalLength > 0 {
-                await streamLocalFile(at: cachedURL, range: byteRange, on: connection)
+            if let handle = try? FileHandle(forReadingFrom: cachedURL) {
+                let (header, byteRange) = Self.buildStreamResponseHeader(
+                    method: request.method,
+                    rangeHeader: rangeHeader,
+                    totalLength: totalLength,
+                    mimeType: mimeType
+                )
+                AppLogger.shared.info(
+                    "CastProxy",
+                    "\(request.method.rawValue) stream [local] ext=\(effectiveExt) range=\(rangeHeader ?? "full") -> \(header.statusCode) total=\(totalLength)"
+                )
+                let headerSent = await sendData(header.serialized(), on: connection)
+                if headerSent && request.method == .get, let byteRange, totalLength > 0 {
+                    await streamLocalFile(handle: handle, range: byteRange, on: connection)
+                } else {
+                    try? handle.close()
+                }
+                return headerSent
+            } else {
+                AppLogger.shared.warning("CastProxy", "Failed to open cached file for ext=\(effectiveExt); falling back to remote")
             }
-            return
         }
 
         // 2. Fall back to RemoteMediaProvider.readRange.
         guard let provider = await providerResolver(track.serverID) else {
-            await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
-            return
+            AppLogger.shared.warning("CastProxy", "No provider for stream track (404)")
+            return await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
         }
 
         var totalLength = track.fileSize
@@ -736,31 +926,36 @@ public actor CastLocalStreamProxy {
         }
 
         guard totalLength > 0 else {
-            await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
-            return
+            AppLogger.shared.warning("CastProxy", "Unknown stream length for ext=\(effectiveExt) (404)")
+            return await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
         }
 
         let (header, byteRange) = Self.buildStreamResponseHeader(
             method: request.method,
-            rangeHeader: request.headerValue(for: "range"),
+            rangeHeader: rangeHeader,
             totalLength: totalLength,
             mimeType: mimeType
         )
-        await sendData(header.serialized(), on: connection)
+        AppLogger.shared.info(
+            "CastProxy",
+            "\(request.method.rawValue) stream [remote] ext=\(effectiveExt) range=\(rangeHeader ?? "full") -> \(header.statusCode) total=\(totalLength)"
+        )
+        let headerSent = await sendData(header.serialized(), on: connection)
 
-        if request.method == .get, let byteRange {
+        if headerSent && request.method == .get, let byteRange {
             await streamRemoteFile(provider: provider, path: track.filePath, range: byteRange, on: connection)
         }
+        return headerSent
     }
 
+    @discardableResult
     private func handleArtworkRequest(
         _ request: CastHTTPRequest,
         albumHash: String,
         on connection: NWConnection
-    ) async {
+    ) async -> Bool {
         guard let artworkCache else {
-            await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
-            return
+            return await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
         }
 
         var url = await artworkCache.cachedArtworkURL(albumHash: albumHash, size: .nowPlaying1000)
@@ -770,8 +965,7 @@ public actor CastLocalStreamProxy {
 
         guard let artworkURL = url,
               let imageData = try? Data(contentsOf: artworkURL) else {
-            await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
-            return
+            return await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
         }
 
         let header = CastHTTPResponseHeader(
@@ -781,18 +975,19 @@ public actor CastLocalStreamProxy {
                 ("Content-Type", "image/jpeg"),
                 ("Content-Length", "\(imageData.count)"),
                 ("Cache-Control", "public, max-age=3600"),
+                ("Access-Control-Allow-Origin", "*"),
                 ("Connection", "close")
             ]
         )
-        await sendData(header.serialized(), on: connection)
+        let headerSent = await sendData(header.serialized(), on: connection)
 
-        if request.method == .get {
+        if headerSent && request.method == .get {
             await sendData(imageData, on: connection)
         }
+        return headerSent
     }
 
-    private func streamLocalFile(at url: URL, range: CastByteRange, on connection: NWConnection) async {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return }
+    private func streamLocalFile(handle: FileHandle, range: CastByteRange, on connection: NWConnection) async {
         defer { try? handle.close() }
 
         var offset = range.start
@@ -805,10 +1000,12 @@ public actor CastLocalStreamProxy {
                 guard let chunk = try handle.read(upToCount: chunkCount), !chunk.isEmpty else {
                     break
                 }
-                let sent = await sendData(chunk, on: connection)
+                let payload = chunk.count > chunkCount ? Data(chunk.prefix(chunkCount)) : chunk
+                let sent = await sendData(payload, on: connection)
                 if !sent { break }
-                offset += Int64(chunk.count)
+                offset += Int64(payload.count)
             } catch {
+                AppLogger.shared.warning("CastProxy", "Local stream read failed at offset=\(offset): \(error.localizedDescription)")
                 break
             }
         }
@@ -822,16 +1019,26 @@ public actor CastLocalStreamProxy {
     ) async {
         var offset = range.start
         let end = range.end
+        var retriedCurrentOffset = false
         while offset <= end && !Task.isCancelled {
             let remaining = end - offset + 1
             let chunkCount = Int(min(Int64(Self.streamChunkSize), remaining))
             do {
                 let chunk = try await provider.readRange(path: path, offset: offset, length: chunkCount)
                 if chunk.isEmpty { break }
-                let sent = await sendData(chunk, on: connection)
+                let payload = chunk.count > chunkCount ? Data(chunk.prefix(chunkCount)) : chunk
+                let sent = await sendData(payload, on: connection)
                 if !sent { break }
-                offset += Int64(chunk.count)
+                offset += Int64(payload.count)
+                retriedCurrentOffset = false
             } catch {
+                if !retriedCurrentOffset && !Task.isCancelled {
+                    retriedCurrentOffset = true
+                    AppLogger.shared.warning("CastProxy", "Remote read failed at offset=\(offset), retrying once: \(error.localizedDescription)")
+                    try? await Task.sleep(nanoseconds: Self.remoteReadRetryDelayNanoseconds)
+                    continue
+                }
+                AppLogger.shared.warning("CastProxy", "Remote stream aborted at offset=\(offset): \(error.localizedDescription)")
                 break
             }
         }
@@ -840,16 +1047,26 @@ public actor CastLocalStreamProxy {
     private func receiveHTTPHeader(from connection: NWConnection) async -> Data? {
         var accumulated = Data()
         let delimiter = Data("\r\n\r\n".utf8)
+        var emptyReads = 0
 
-        while accumulated.count < Self.maxHeaderBytes {
+        while accumulated.count < Self.maxHeaderBytes && !Task.isCancelled {
             let chunk: Data? = await withCheckedContinuation { continuation in
+                let box = OnceContinuationBox()
+                let timeoutWork = DispatchWorkItem {
+                    box.resumeOnce {
+                        continuation.resume(returning: nil)
+                    }
+                }
+                box.setTimeout(timeoutWork)
+                self.networkQueue.asyncAfter(deadline: .now() + Self.headerReceiveTimeout, execute: timeoutWork)
+
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, error in
                     if let data, !data.isEmpty {
-                        continuation.resume(returning: data)
+                        box.resumeOnce { continuation.resume(returning: data) }
                     } else if isComplete || error != nil {
-                        continuation.resume(returning: nil)
+                        box.resumeOnce { continuation.resume(returning: nil) }
                     } else {
-                        continuation.resume(returning: Data())
+                        box.resumeOnce { continuation.resume(returning: Data()) }
                     }
                 }
             }
@@ -858,18 +1075,50 @@ public actor CastLocalStreamProxy {
                 return accumulated.isEmpty ? nil : accumulated
             }
             if !chunk.isEmpty {
+                emptyReads = 0
                 accumulated.append(chunk)
                 if accumulated.range(of: delimiter) != nil {
                     return accumulated
                 }
+            } else {
+                emptyReads += 1
+                if emptyReads >= Self.maxEmptyHeaderReads {
+                    return accumulated.isEmpty ? nil : accumulated
+                }
+                await Task.yield()
             }
         }
-        return accumulated
+        return accumulated.isEmpty ? nil : accumulated
+    }
+
+    private func finishConnection(_ connection: NWConnection) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let box = OnceContinuationBox()
+            let timeoutWork = DispatchWorkItem {
+                box.resumeOnce {
+                    continuation.resume()
+                }
+            }
+            box.setTimeout(timeoutWork)
+            self.networkQueue.asyncAfter(deadline: .now() + Self.gracefulCloseTimeout, execute: timeoutWork)
+
+            connection.send(
+                content: nil,
+                contentContext: .finalMessage,
+                isComplete: true,
+                completion: .contentProcessed { _ in
+                    box.resumeOnce {
+                        continuation.resume()
+                    }
+                }
+            )
+        }
     }
 
     @discardableResult
     private func sendData(_ data: Data, on connection: NWConnection) async -> Bool {
-        await withCheckedContinuation { continuation in
+        guard !Task.isCancelled else { return false }
+        return await withCheckedContinuation { continuation in
             connection.send(content: data, completion: .contentProcessed { error in
                 continuation.resume(returning: error == nil)
             })
@@ -892,5 +1141,41 @@ public actor CastLocalStreamProxy {
         }
         let format = track.audioFormat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return format.isEmpty ? "flac" : format
+    }
+}
+
+/// Thread-safe one-shot guard ensuring a `CheckedContinuation` is resumed at most once,
+/// while cancelling any associated timeout `DispatchWorkItem` without capturing it in `@Sendable` closures.
+private final class OnceContinuationBox: @unchecked Sendable {
+    private var resumed = false
+    private var timeoutWork: DispatchWorkItem?
+    private let lock = NSLock()
+
+    func setTimeout(_ work: DispatchWorkItem) {
+        lock.lock()
+        let shouldCancelImmediately = resumed
+        if !shouldCancelImmediately {
+            timeoutWork = work
+        }
+        lock.unlock()
+
+        if shouldCancelImmediately {
+            work.cancel()
+        }
+    }
+
+    func resumeOnce(_ block: () -> Void) {
+        lock.lock()
+        guard !resumed else {
+            lock.unlock()
+            return
+        }
+        resumed = true
+        let workToCancel = timeoutWork
+        timeoutWork = nil
+        lock.unlock()
+
+        workToCancel?.cancel()
+        block()
     }
 }

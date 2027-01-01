@@ -7,6 +7,30 @@ import Indexer
 /// Translates Symfonium `PlaybackQueue` items into Google Cast `[GCKMediaQueueItem]`
 /// with `GCKMediaMetadata` and tokenized `CastLocalStreamProxy` stream & artwork URLs.
 public enum CastQueueSync {
+    /// Maximum number of queue items sent in a single `QUEUE_LOAD` payload to stay well under
+    /// Google Cast's 64 KB message size limit (especially important for speaker groups).
+    public static let maxQueueItems = 50
+
+    /// Computes a bounded slice of `0..<totalCount` anchored around `currentIndex` with forward bias.
+    public static func queueWindow(
+        totalCount: Int,
+        currentIndex: Int?,
+        maxItems: Int = maxQueueItems
+    ) -> Range<Int> {
+        guard totalCount > 0, maxItems > 0 else { return 0..<0 }
+        guard totalCount > maxItems else { return 0..<totalCount }
+
+        let anchor = min(max(0, currentIndex ?? 0), totalCount - 1)
+        let leading = min(10, maxItems / 5)
+        var start = max(0, anchor - leading)
+        var end = start + maxItems
+        if end > totalCount {
+            end = totalCount
+            start = max(0, end - maxItems)
+        }
+        return start..<end
+    }
+
     /// Builds `GCKMediaInformation` for a single `Track` using tokenized proxy URLs.
     @MainActor
     public static func makeMediaInformation(
@@ -43,7 +67,7 @@ public enum CastQueueSync {
         let builder = GCKMediaInformationBuilder(contentURL: streamURL)
         builder.contentType = contentType
         builder.streamType = .buffered
-        builder.streamDuration = max(0, track.duration)
+        builder.streamDuration = track.duration.isFinite ? max(0, track.duration) : 0
         builder.metadata = metadata
         if let customData {
             builder.customData = customData
@@ -61,15 +85,26 @@ public enum CastQueueSync {
         let queueItems = queue.items
         guard !queueItems.isEmpty else { return ([], 0) }
 
-        let tracks = queueItems.map(\.track)
+        let window = queueWindow(totalCount: queueItems.count, currentIndex: queue.currentIndex)
+        let windowedItems = Array(queueItems[window])
+        if windowedItems.count < queueItems.count {
+            AppLogger.shared.info(
+                "Cast",
+                "Windowed Cast queue from \(queueItems.count) to \(windowedItems.count) items (range=\(window.lowerBound)..<\(window.upperBound), currentIndex=\(queue.currentIndex.map(String.init) ?? "nil"))"
+            )
+        }
+
+        let tracks = windowedItems.map(\.track)
         await proxy.registerTracks(tracks)
 
         let currentID = queue.currentItem?.id
+        let safeStartPosition = startPosition.isFinite ? max(0, startPosition) : 0
         var castItems: [GCKMediaQueueItem] = []
         var resolvedStartIndex: UInt = 0
 
-        for item in queueItems {
+        for item in windowedItems {
             guard let streamURL = await proxy.streamURL(for: item.track) else {
+                AppLogger.shared.warning("Cast", "Skipping queue item — proxy streamURL unavailable (proxy running?)")
                 continue
             }
 
@@ -93,7 +128,7 @@ public enum CastQueueSync {
 
             if item.id == currentID {
                 resolvedStartIndex = UInt(castItems.count)
-                itemBuilder.startTime = max(0, startPosition)
+                itemBuilder.startTime = safeStartPosition
             }
 
             castItems.append(itemBuilder.build())

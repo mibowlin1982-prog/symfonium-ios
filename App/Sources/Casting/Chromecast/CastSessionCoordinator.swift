@@ -12,11 +12,13 @@ public struct CastDeviceSummary: Sendable, Identifiable, Equatable {
     public let id: String
     public let friendlyName: String
     public let modelName: String?
+    public let isGroup: Bool
 
-    public init(id: String, friendlyName: String, modelName: String? = nil) {
+    public init(id: String, friendlyName: String, modelName: String? = nil, isGroup: Bool = false) {
         self.id = id
         self.friendlyName = friendlyName
         self.modelName = modelName
+        self.isGroup = isGroup
     }
 }
 
@@ -29,7 +31,9 @@ public final class CastSessionCoordinator {
 
     public private(set) var isConnected: Bool = false
     public private(set) var isConnecting: Bool = false
+    public private(set) var connectedDeviceID: String?
     public private(set) var connectedDeviceName: String?
+    public private(set) var connectingDeviceID: String?
     public private(set) var discoveredDevices: [CastDeviceSummary] = []
     public private(set) var playerState: GCKMediaPlayerState = .unknown
     public private(set) var currentStreamPosition: TimeInterval = 0
@@ -54,7 +58,14 @@ public final class CastSessionCoordinator {
         let criteria = GCKDiscoveryCriteria(applicationID: defaultReceiverAppID)
         let options = GCKCastOptions(discoveryCriteria: criteria)
         options.physicalVolumeButtonsWillControlDeviceVolume = true
+        // Custom SwiftUI picker manages discovery explicitly instead of relying on GCKUICastButton taps.
+        options.disableDiscoveryAutostart = true
+        options.startDiscoveryAfterFirstTapOnCastButton = false
         GCKCastContext.setSharedInstanceWith(options)
+
+        let logFilter = GCKLoggerFilter()
+        logFilter.minimumLevel = .warning
+        GCKLogger.sharedInstance().filter = logFilter
     }
 
     public init(
@@ -103,32 +114,114 @@ public final class CastSessionCoordinator {
     // MARK: - Discovery & Connection
 
     /// Explicitly starts Cast device discovery (required since Cast SDK 4.5+ for custom pickers).
+    /// Idempotent so re-opening the picker does not disrupt active mDNS resolution for Cast Groups.
     public func startDiscovery() {
         Self.configureCastContext()
+        attachSessionObservers()
         let discovery = GCKCastContext.sharedInstance().discoveryManager
         discovery.passiveScan = false
-        discovery.startDiscovery()
+        if !discovery.discoveryActive {
+            discovery.startDiscovery()
+            AppLogger.shared.info("Cast", "Discovery started (passiveScan=false)")
+        }
         refreshDiscoveredDevices()
     }
 
-    public func stopDiscovery() {
-        guard GCKCastContext.isSharedInstanceInitialized() else { return }
-        GCKCastContext.sharedInstance().discoveryManager.stopDiscovery()
-    }
-
-    public func selectDevice(_ deviceSummary: CastDeviceSummary) {
+    /// Forces a fresh mDNS browse when idle so Google Cast Groups whose leader changed IP or
+    /// dynamic port (e.g. 32000-32999) are freshly resolved.
+    public func refreshDiscovery() {
         Self.configureCastContext()
+        attachSessionObservers()
         let context = GCKCastContext.sharedInstance()
         let discovery = context.discoveryManager
+        let sessionConnecting = (context.sessionManager.connectionState == .connecting)
+
+        discovery.passiveScan = false
+        if !isConnecting && !isConnected && !sessionConnecting {
+            if discovery.discoveryActive {
+                discovery.stopDiscovery()
+            }
+            discovery.startDiscovery()
+        } else if !discovery.discoveryActive {
+            discovery.startDiscovery()
+        }
+        refreshDiscoveredDevices()
+        AppLogger.shared.info(
+            "Cast",
+            "Discovery refreshed (devices=\(discoveredDevices.count), connecting=\(isConnecting), connected=\(isConnected), connState=\(context.sessionManager.connectionState.rawValue))"
+        )
+    }
+
+    /// Stops discovery only when no Cast session is connecting or active. Stopping discovery while
+    /// `startSession(with:)` is in flight interrupts mDNS resolution for Google Cast Groups.
+    public func stopDiscovery() {
+        guard GCKCastContext.isSharedInstanceInitialized() else { return }
+        let context = GCKCastContext.sharedInstance()
+        let connState = context.sessionManager.connectionState
+        guard !isConnecting && !isConnected && connState != .connecting && connState != .connected else {
+            AppLogger.shared.info(
+                "Cast",
+                "Keeping discovery active (connecting=\(isConnecting), connected=\(isConnected), connState=\(connState.rawValue))"
+            )
+            return
+        }
+        context.discoveryManager.stopDiscovery()
+        AppLogger.shared.info("Cast", "Discovery stopped")
+    }
+
+    /// Starts a Cast session with the selected device while keeping discovery active for group resolution.
+    /// Returns `true` if `GCKSessionManager.startSession(with:)` accepted the connection request.
+    @discardableResult
+    public func selectDevice(_ deviceSummary: CastDeviceSummary) -> Bool {
+        Self.configureCastContext()
+        attachSessionObservers()
+        let context = GCKCastContext.sharedInstance()
+        let discovery = context.discoveryManager
+
+        // Keep discovery active while establishing a session so speaker group leader updates resolve cleanly.
+        discovery.passiveScan = false
+        if !discovery.discoveryActive {
+            discovery.startDiscovery()
+        }
+
         for index in 0..<discovery.deviceCount {
             let device = discovery.device(at: index)
             if device.deviceID == deviceSummary.id {
+                let isGroup = Self.isSpeakerGroup(device)
+                let ip = device.networkAddress.ipAddress ?? "nil"
+                let connState = context.sessionManager.connectionState
+                AppLogger.shared.info(
+                    "Cast",
+                    "Selecting '\(device.friendlyName ?? "Chromecast")' (id=\(device.deviceID), model=\(device.modelName ?? "nil"), type=\(device.type.rawValue), isGroup=\(isGroup), ip=\(ip), port=\(device.servicePort), discoveryActive=\(discovery.discoveryActive), connState=\(connState.rawValue))"
+                )
+
                 isConnecting = true
+                connectingDeviceID = device.deviceID
                 lastError = nil
-                context.sessionManager.startSession(with: device)
-                return
+
+                let started = context.sessionManager.startSession(with: device)
+                if !started {
+                    let currentState = context.sessionManager.connectionState
+                    isConnecting = false
+                    connectingDeviceID = nil
+                    lastError = "Unable to start Cast session (state=\(currentState.rawValue))."
+                    AppLogger.shared.error(
+                        "Cast",
+                        "startSession returned false for '\(device.friendlyName ?? "Chromecast")' (connState=\(currentState.rawValue))"
+                    )
+                }
+                return started
             }
         }
+
+        isConnecting = false
+        connectingDeviceID = nil
+        lastError = "Selected Cast device is no longer available. Tap refresh to search again."
+        AppLogger.shared.warning(
+            "Cast",
+            "Selected device not found in discovery list (id=\(deviceSummary.id), name='\(deviceSummary.friendlyName)', count=\(discovery.deviceCount))"
+        )
+        return false
     }
 
     public func disconnect(stopCasting: Bool = true) {
@@ -225,6 +318,7 @@ public final class CastSessionCoordinator {
         let context = GCKCastContext.sharedInstance()
         context.sessionManager.add(delegateBridge)
         context.discoveryManager.add(delegateBridge)
+        GCKLogger.sharedInstance().delegate = delegateBridge
         isObservingSessionManager = true
         refreshDiscoveredDevices()
     }
@@ -239,11 +333,23 @@ public final class CastSessionCoordinator {
                 CastDeviceSummary(
                     id: device.deviceID,
                     friendlyName: device.friendlyName ?? "Chromecast",
-                    modelName: device.modelName
+                    modelName: device.modelName,
+                    isGroup: Self.isSpeakerGroup(device)
                 )
             )
         }
         discoveredDevices = list
+    }
+
+    fileprivate func handleSessionWillStart(_ session: GCKCastSession) {
+        let device = session.device
+        let ip = device.networkAddress.ipAddress ?? "nil"
+        isConnecting = true
+        connectingDeviceID = device.deviceID
+        AppLogger.shared.info(
+            "Cast",
+            "Session starting '\(device.friendlyName ?? "Chromecast")' (id=\(session.sessionID ?? "nil"), deviceID=\(device.deviceID), isGroup=\(Self.isSpeakerGroup(device)), ip=\(ip), port=\(device.servicePort))"
+        )
     }
 
     fileprivate func handleSessionStarted(_ session: GCKCastSession) {
@@ -254,12 +360,14 @@ public final class CastSessionCoordinator {
 
         AppLogger.shared.info(
             "Cast",
-            "Session started '\(session.device.friendlyName ?? "Chromecast")' (id=\(sessionID ?? "nil"), same=\(isSameActiveSession), existingState=\(existingState.rawValue), localPos=\(String(format: "%.1f", savedLocalPosition))s)"
+            "Session started '\(session.device.friendlyName ?? "Chromecast")' (id=\(sessionID ?? "nil"), deviceID=\(session.device.deviceID), same=\(isSameActiveSession), existingState=\(existingState.rawValue), localPos=\(String(format: "%.1f", savedLocalPosition))s)"
         )
 
         activeSessionID = sessionID
         isConnecting = false
+        connectingDeviceID = nil
         isConnected = true
+        connectedDeviceID = session.device.deviceID
         lastError = nil
         connectedDeviceName = session.device.friendlyName
         deviceVolume = session.currentDeviceVolume
@@ -283,6 +391,7 @@ public final class CastSessionCoordinator {
             } catch {
                 isProxyRunning = false
                 lastError = error.localizedDescription
+                AppLogger.shared.error("Cast", "Proxy start failed: \(error.localizedDescription)")
             }
         }
     }
@@ -292,12 +401,14 @@ public final class CastSessionCoordinator {
         let existingState = session.remoteMediaClient?.mediaStatus?.playerState ?? .unknown
         AppLogger.shared.info(
             "Cast",
-            "Session resumed '\(session.device.friendlyName ?? "Chromecast")' (id=\(sessionID ?? "nil"), state=\(existingState.rawValue)) — preserving current playback"
+            "Session resumed '\(session.device.friendlyName ?? "Chromecast")' (id=\(sessionID ?? "nil"), deviceID=\(session.device.deviceID), state=\(existingState.rawValue)) — preserving current playback"
         )
 
         activeSessionID = sessionID
         isConnecting = false
+        connectingDeviceID = nil
         isConnected = true
+        connectedDeviceID = session.device.deviceID
         lastError = nil
         connectedDeviceName = session.device.friendlyName
         deviceVolume = session.currentDeviceVolume
@@ -319,15 +430,25 @@ public final class CastSessionCoordinator {
             } catch {
                 isProxyRunning = false
                 lastError = error.localizedDescription
+                AppLogger.shared.error("Cast", "Proxy start failed on resume: \(error.localizedDescription)")
             }
         }
     }
 
-    fileprivate func handleSessionEnded(error: Error?) {
-        let resumePosition = currentStreamPosition > 0 ? currentStreamPosition : nil
-        AppLogger.shared.info(
+    fileprivate func handleSessionSuspended(reason: GCKConnectionSuspendReason) {
+        AppLogger.shared.warning("Cast", "Session suspended (reason=\(reason.rawValue))")
+    }
+
+    /// Handles `didFailToStart` separately from `didEnd` so a failed Cast connection attempt
+    /// (e.g. speaker group timeout) does NOT interrupt or restart local playback from `0s`.
+    fileprivate func handleSessionFailedToStart(error: Error) {
+        let wasCastActive = isConnected || (audioEngine?.isCastActive == true)
+        let shouldStopProxy = isProxyRunning
+        let resumePosition = wasCastActive && currentStreamPosition > 0 ? currentStreamPosition : nil
+
+        AppLogger.shared.error(
             "Cast",
-            "Session ended (resumePos=\(resumePosition.map { String(format: "%.1f", $0) } ?? "nil")s, err=\(error?.localizedDescription ?? "none"))"
+            "Session failed to start (wasCastActive=\(wasCastActive), err=\(Self.describeError(error)))"
         )
 
         positionSyncTask?.cancel()
@@ -337,7 +458,48 @@ public final class CastSessionCoordinator {
         activeSessionID = nil
 
         isConnecting = false
+        connectingDeviceID = nil
         isConnected = false
+        connectedDeviceID = nil
+        isProxyRunning = false
+        connectedDeviceName = nil
+        if wasCastActive {
+            playerState = .idle
+        }
+        lastError = error.localizedDescription
+
+        if shouldStopProxy || wasCastActive {
+            Task {
+                if shouldStopProxy {
+                    await proxy.stop()
+                }
+                if wasCastActive {
+                    await audioEngine?.handleCastDidDisconnect(resumeAt: resumePosition)
+                }
+            }
+        }
+    }
+
+    fileprivate func handleSessionEnded(error: Error?) {
+        let wasCastActive = isConnected || (audioEngine?.isCastActive == true)
+        let shouldStopProxy = isProxyRunning
+        let resumePosition = wasCastActive && currentStreamPosition > 0 ? currentStreamPosition : nil
+        let resumeLabel = resumePosition.map { String(format: "%.1fs", $0) } ?? "nil"
+        AppLogger.shared.info(
+            "Cast",
+            "Session ended (wasCastActive=\(wasCastActive), resumePos=\(resumeLabel), err=\(Self.describeError(error)))"
+        )
+
+        positionSyncTask?.cancel()
+        positionSyncTask = nil
+        observedRemoteMediaClient?.remove(delegateBridge)
+        observedRemoteMediaClient = nil
+        activeSessionID = nil
+
+        isConnecting = false
+        connectingDeviceID = nil
+        isConnected = false
+        connectedDeviceID = nil
         isProxyRunning = false
         connectedDeviceName = nil
         playerState = .idle
@@ -345,10 +507,27 @@ public final class CastSessionCoordinator {
             lastError = error.localizedDescription
         }
 
-        Task {
-            await proxy.stop()
-            await audioEngine?.handleCastDidDisconnect(resumeAt: resumePosition)
+        if shouldStopProxy || wasCastActive {
+            Task {
+                if shouldStopProxy {
+                    await proxy.stop()
+                }
+                if wasCastActive {
+                    await audioEngine?.handleCastDidDisconnect(resumeAt: resumePosition)
+                }
+            }
         }
+    }
+
+    private nonisolated static func isSpeakerGroup(_ device: GCKDevice) -> Bool {
+        device.type == .speakerGroup
+            || (device.modelName?.localizedCaseInsensitiveContains("Group") == true)
+    }
+
+    private nonisolated static func describeError(_ error: Error?) -> String {
+        guard let error else { return "none" }
+        let nsError = error as NSError
+        return "\(error.localizedDescription) [domain=\(nsError.domain) code=\(nsError.code)]"
     }
 
     fileprivate func handleDeviceVolumeUpdated(_ volume: Float) {
@@ -448,13 +627,38 @@ public final class CastSessionCoordinator {
 
 // MARK: - Weak NSObject Bridge (Prevents Retain Cycles)
 
-private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, GCKRemoteMediaClientListener, GCKDiscoveryManagerListener, @unchecked Sendable {
+private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, GCKRemoteMediaClientListener, GCKDiscoveryManagerListener, GCKLoggerDelegate, @unchecked Sendable {
     weak var owner: CastSessionCoordinator?
+
+    func logMessage(_ message: String, at level: GCKLoggerLevel, fromFunction function: String, location: String) {
+        let formatted = "[lvl=\(level.rawValue)] \(function): \(message)"
+        if level == .error {
+            AppLogger.shared.error("CastSDK", formatted)
+        } else {
+            AppLogger.shared.warning("CastSDK", formatted)
+        }
+    }
 
     func didUpdateDeviceList() {
         let owner = self.owner
         Task { @MainActor [weak owner] in
             owner?.refreshDiscoveredDevices()
+        }
+    }
+
+    func didUpdate(_ device: GCKDevice, at index: UInt) {
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.refreshDiscoveredDevices()
+        }
+    }
+
+    func sessionManager(_ sessionManager: GCKSessionManager, willStart session: GCKSession) {
+        guard let castSession = session as? GCKCastSession else { return }
+        nonisolated(unsafe) let sessionRef = castSession
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleSessionWillStart(sessionRef)
         }
     }
 
@@ -476,6 +680,13 @@ private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, 
         }
     }
 
+    func sessionManager(_ sessionManager: GCKSessionManager, didSuspend session: GCKSession, with reason: GCKConnectionSuspendReason) {
+        let owner = self.owner
+        Task { @MainActor [weak owner] in
+            owner?.handleSessionSuspended(reason: reason)
+        }
+    }
+
     func sessionManager(_ sessionManager: GCKSessionManager, didEnd session: GCKSession, withError error: Error?) {
         let owner = self.owner
         Task { @MainActor [weak owner] in
@@ -486,7 +697,7 @@ private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, 
     func sessionManager(_ sessionManager: GCKSessionManager, didFailToStart session: GCKSession, withError error: Error) {
         let owner = self.owner
         Task { @MainActor [weak owner] in
-            owner?.handleSessionEnded(error: error)
+            owner?.handleSessionFailedToStart(error: error)
         }
     }
 

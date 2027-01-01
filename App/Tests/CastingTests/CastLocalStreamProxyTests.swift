@@ -144,13 +144,105 @@ final class CastLocalStreamProxyTests: XCTestCase {
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "flac"), "audio/flac")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: ".FLAC"), "audio/flac")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "m4a"), "audio/mp4")
+        XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "m4b"), "audio/mp4")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "mp4"), "audio/mp4")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "alac"), "audio/mp4")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "mp3"), "audio/mpeg")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "wav"), "audio/wav")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "ogg"), "audio/ogg")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "opus"), "audio/ogg")
+        XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "webm"), "audio/webm")
+        XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "weba"), "audio/webm")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "jpg"), "image/jpeg")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "unknown"), "application/octet-stream")
+    }
+
+    // MARK: - CORS & Zero-Length Range Safety
+
+    func testStreamResponseIncludesCORSAndZeroLengthNilRange() {
+        let ok = CastLocalStreamProxy.buildStreamResponseHeader(
+            method: .get,
+            rangeHeader: nil,
+            totalLength: 1024,
+            mimeType: "audio/mp4"
+        )
+        XCTAssertEqual(ok.header.headerValue(for: "Access-Control-Allow-Origin"), "*")
+
+        let partial = CastLocalStreamProxy.buildStreamResponseHeader(
+            method: .get,
+            rangeHeader: "bytes=0-99",
+            totalLength: 1024,
+            mimeType: "audio/mp4"
+        )
+        XCTAssertEqual(partial.header.headerValue(for: "Access-Control-Allow-Origin"), "*")
+
+        let empty = CastLocalStreamProxy.buildStreamResponseHeader(
+            method: .get,
+            rangeHeader: nil,
+            totalLength: 0,
+            mimeType: "audio/flac"
+        )
+        XCTAssertEqual(empty.header.statusCode, 200)
+        XCTAssertEqual(empty.header.headerValue(for: "Content-Length"), "0")
+        XCTAssertNil(empty.byteRange)
+    }
+
+    // MARK: - LAN Interface Selection
+
+    func testLANInterfaceSelectionPrefersEn0PrivateOverLinkLocalVPNAndCellular() {
+        let candidates = [
+            CastNetworkInterfaceCandidate(name: "lo0", ipv4: "127.0.0.1", isUp: true, isRunning: true, isLoopback: true),
+            CastNetworkInterfaceCandidate(name: "pdp_ip0", ipv4: "100.64.12.3", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "utun3", ipv4: "10.8.0.2", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "en0", ipv4: "169.254.10.20", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "en0", ipv4: "192.168.50.12", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "en2", ipv4: "192.168.1.99", isUp: true, isRunning: true, isLoopback: false)
+        ]
+        let selected = CastLocalStreamProxy.selectBestLANInterface(from: candidates)
+        XCTAssertEqual(selected?.name, "en0")
+        XCTAssertEqual(selected?.ipv4, "192.168.50.12")
+    }
+
+    func testLANInterfaceSelectionFallsBackToOtherEnAndRejectsDownOrLinkLocal() {
+        let fallbackCandidates = [
+            CastNetworkInterfaceCandidate(name: "en0", ipv4: "192.168.1.10", isUp: true, isRunning: false, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "en0", ipv4: "169.254.1.2", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "utun1", ipv4: "10.0.0.2", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "en2", ipv4: "172.16.4.8", isUp: true, isRunning: true, isLoopback: false)
+        ]
+        let fallback = CastLocalStreamProxy.selectBestLANInterface(from: fallbackCandidates)
+        XCTAssertEqual(fallback?.name, "en2")
+        XCTAssertEqual(fallback?.ipv4, "172.16.4.8")
+
+        let onlyBadCandidates = [
+            CastNetworkInterfaceCandidate(name: "lo0", ipv4: "127.0.0.1", isUp: true, isRunning: true, isLoopback: true),
+            CastNetworkInterfaceCandidate(name: "pdp_ip0", ipv4: "10.1.2.3", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "awdl0", ipv4: "169.254.5.6", isUp: true, isRunning: true, isLoopback: false),
+            CastNetworkInterfaceCandidate(name: "en0", ipv4: "0.0.0.0", isUp: true, isRunning: true, isLoopback: false)
+        ]
+        XCTAssertNil(CastLocalStreamProxy.selectBestLANInterface(from: onlyBadCandidates))
+
+        XCTAssertTrue(CastLocalStreamProxy.isPrivateLANIPv4("192.168.1.1"))
+        XCTAssertTrue(CastLocalStreamProxy.isPrivateLANIPv4("10.0.0.5"))
+        XCTAssertTrue(CastLocalStreamProxy.isPrivateLANIPv4("172.16.0.1"))
+        XCTAssertTrue(CastLocalStreamProxy.isPrivateLANIPv4("172.31.255.254"))
+        XCTAssertFalse(CastLocalStreamProxy.isPrivateLANIPv4("172.32.0.1"))
+        XCTAssertFalse(CastLocalStreamProxy.isPrivateLANIPv4("169.254.1.1"))
+        XCTAssertFalse(CastLocalStreamProxy.isRoutableLANIPv4("169.254.1.1"))
+        XCTAssertFalse(CastLocalStreamProxy.isRoutableLANIPv4("127.0.0.1"))
+        XCTAssertFalse(CastLocalStreamProxy.isRoutableLANIPv4("0.0.0.0"))
+        XCTAssertFalse(CastLocalStreamProxy.isRoutableLANIPv4("224.0.0.1"))
+        XCTAssertTrue(CastLocalStreamProxy.isRoutableLANIPv4("192.168.50.12"))
+    }
+
+    // MARK: - Cast Queue Windowing
+
+    func testQueueWindowBoundsLargeQueuesAroundCurrentIndex() {
+        XCTAssertEqual(CastQueueSync.queueWindow(totalCount: 0, currentIndex: nil, maxItems: 50), 0..<0)
+        XCTAssertEqual(CastQueueSync.queueWindow(totalCount: 14, currentIndex: 3, maxItems: 50), 0..<14)
+        XCTAssertEqual(CastQueueSync.queueWindow(totalCount: 200, currentIndex: 0, maxItems: 50), 0..<50)
+        XCTAssertEqual(CastQueueSync.queueWindow(totalCount: 200, currentIndex: 100, maxItems: 50), 90..<140)
+        XCTAssertEqual(CastQueueSync.queueWindow(totalCount: 200, currentIndex: 199, maxItems: 50), 150..<200)
+        XCTAssertEqual(CastQueueSync.queueWindow(totalCount: 200, currentIndex: nil, maxItems: 50), 0..<50)
     }
 }

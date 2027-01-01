@@ -886,6 +886,8 @@ public final class AudioPlayerEngine {
     }
 
     private func pauseForRouteDisconnect() {
+        routeResumeTask?.cancel()
+        routeResumeTask = nil
         if playbackState == .playing || playbackState == .buffering {
             routeDisconnectPausedAt = Date()
             pauseInternal(clearRouteResume: false)
@@ -1194,25 +1196,50 @@ public final class AudioPlayerEngine {
         let running = audioEngine.isRunning
         engineRunningBox.withLock { $0 = running }
         needsEngineResyncAfterConfigChange = true
+        let outputStatus = sessionCoordinator.currentOutputStatus()
         AppLogger.shared.info(
             "AudioEngine",
-            "AVAudioEngineConfigurationChange (isRunning=\(running), state=\(String(describing: playbackState)), pos=\(String(format: "%.1f", elapsedTime))s)"
+            "AVAudioEngineConfigurationChange (isRunning=\(running), state=\(String(describing: playbackState)), pos=\(String(format: "%.1f", elapsedTime))s, externalOutput=\(outputStatus.hasExternalOutput), route=[\(outputStatus.routeDescription)])"
         )
-        let shouldContinue = (playbackState == .playing || playbackState == .buffering)
-            || AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: routeDisconnectPausedAt)
-        if shouldContinue {
+        let isActivelyPlaying = (playbackState == .playing || playbackState == .buffering)
+        let shouldResumeFromDisconnect = AudioRouteChangePolicy.shouldAutoResume(
+            pausedByDisconnectAt: routeDisconnectPausedAt,
+            hasExternalOutput: outputStatus.hasExternalOutput
+        )
+        if isActivelyPlaying || shouldResumeFromDisconnect {
             scheduleExternalRouteResume(reason: "configChange")
+        } else if routeDisconnectPausedAt != nil {
+            if !AudioRouteChangePolicy.isWithinAutoResumeWindow(pausedByDisconnectAt: routeDisconnectPausedAt) {
+                routeDisconnectPausedAt = nil
+                AppLogger.shared.info(
+                    "AudioEngine",
+                    "Skipping auto-resume after configChange — disconnect auto-resume window expired (route=[\(outputStatus.routeDescription)])"
+                )
+            } else if !outputStatus.hasExternalOutput {
+                AppLogger.shared.info(
+                    "AudioEngine",
+                    "Skipping auto-resume after configChange — output is built-in/non-external ([\(outputStatus.routeDescription)]); staying paused safely"
+                )
+            }
         }
     }
 
     private func handleExternalRouteSwitched(portName: String) {
         guard !isCastActive, currentTrack != nil else { return }
-        let shouldContinue = (playbackState == .playing || playbackState == .buffering)
-            || AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: routeDisconnectPausedAt)
-        guard shouldContinue else {
+        let outputStatus = sessionCoordinator.currentOutputStatus()
+        let isActivelyPlaying = (playbackState == .playing || playbackState == .buffering)
+        let shouldResumeFromDisconnect = AudioRouteChangePolicy.shouldAutoResume(
+            pausedByDisconnectAt: routeDisconnectPausedAt,
+            hasExternalOutput: outputStatus.hasExternalOutput
+        )
+        guard isActivelyPlaying || shouldResumeFromDisconnect else {
+            if routeDisconnectPausedAt != nil,
+               !AudioRouteChangePolicy.isWithinAutoResumeWindow(pausedByDisconnectAt: routeDisconnectPausedAt) {
+                routeDisconnectPausedAt = nil
+            }
             AppLogger.shared.info(
                 "AudioEngine",
-                "Route switched to '\(portName)' while manually paused — staying paused."
+                "Route switched to '\(portName)' while paused — staying paused (externalOutput=\(outputStatus.hasExternalOutput), route=[\(outputStatus.routeDescription)])."
             )
             return
         }
@@ -1228,9 +1255,24 @@ public final class AudioPlayerEngine {
             try? await Task.sleep(for: .milliseconds(350))
             guard let self, !Task.isCancelled else { return }
             guard !self.isCastActive, self.currentTrack != nil else { return }
-            let stillShouldResume = (self.playbackState == .playing || self.playbackState == .buffering)
-                || AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: self.routeDisconnectPausedAt)
-            guard stillShouldResume else { return }
+            let outputStatus = self.sessionCoordinator.currentOutputStatus()
+            let isActivelyPlaying = (self.playbackState == .playing || self.playbackState == .buffering)
+            let shouldResumeFromDisconnect = AudioRouteChangePolicy.shouldAutoResume(
+                pausedByDisconnectAt: self.routeDisconnectPausedAt,
+                hasExternalOutput: outputStatus.hasExternalOutput
+            )
+            guard isActivelyPlaying || shouldResumeFromDisconnect else {
+                if self.routeDisconnectPausedAt != nil {
+                    if !AudioRouteChangePolicy.isWithinAutoResumeWindow(pausedByDisconnectAt: self.routeDisconnectPausedAt) {
+                        self.routeDisconnectPausedAt = nil
+                    }
+                    AppLogger.shared.info(
+                        "AudioEngine",
+                        "Cancelled auto-resume after \(reason) — output is built-in/non-external ([\(outputStatus.routeDescription)]) or window expired"
+                    )
+                }
+                return
+            }
 
             let wasEngineStopped = !self.audioEngine.isRunning || self.needsEngineResyncAfterConfigChange
             self.needsEngineResyncAfterConfigChange = false

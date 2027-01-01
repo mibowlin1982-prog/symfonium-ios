@@ -349,11 +349,70 @@ final class PlaybackAndDSPTests: XCTestCase {
         )
         XCTAssertEqual(sameDeviceAction, .ignore)
 
-        // Auto-resume window: 5s after disconnect -> resume; 60s -> stay paused; manual pause (nil) -> stay paused.
+        // Auto-resume window: 5s after disconnect with external output -> resume; 60s -> stay paused; manual pause (nil) -> stay paused.
         let now = Date()
-        XCTAssertTrue(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(-5), now: now))
-        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(-60), now: now))
-        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: nil, now: now))
+        XCTAssertTrue(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(-5), hasExternalOutput: true, now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(-60), hasExternalOutput: true, now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: nil, hasExternalOutput: true, now: now))
+    }
+
+    func testDisconnectToBuiltInSpeakerConfigChangeDoesNotAutoResume() {
+        let now = Date()
+        let pausedAt = now.addingTimeInterval(-0.9) // Mirrors build 61 log: 16:51:49.701 -> 16:51:50.607
+        let speaker = AudioRoutePortDescriptor(uid: "Speaker", portName: "擴音", isExternal: false)
+        let receiver = AudioRoutePortDescriptor(uid: "Receiver", portName: "聽筒", isExternal: false)
+
+        // Built-in speaker output after disconnect must pause safely.
+        let disconnectAction = AudioRouteChangePolicy.evaluate(
+            reason: .oldDeviceUnavailable,
+            lastExternalUID: "beoplay-h9i-uid",
+            currentOutputs: [speaker]
+        )
+        XCTAssertEqual(disconnectAction, .pauseForDisconnect)
+
+        // Subsequent AVAudioEngineConfigurationChange while routed to built-in speaker/receiver/empty MUST NOT auto-resume.
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: pausedAt, hasExternalOutput: false, now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: pausedAt, currentOutputs: [speaker], now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: pausedAt, currentOutputs: [receiver], now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: pausedAt, currentOutputs: [], now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.hasExternalOutput(in: [speaker, receiver]))
+    }
+
+    func testDisconnectToExternalDeviceConfigChangeAutoResumes() {
+        let now = Date()
+        let pausedAt = now.addingTimeInterval(-0.9)
+        let btDevice = AudioRoutePortDescriptor(
+            uid: "bt-sony-uid",
+            portName: "Sony WH-1000XM5",
+            isExternal: AudioRouteChangePolicy.isExternalAudioOutput(.bluetoothA2DP)
+        )
+        let carPlayDevice = AudioRoutePortDescriptor(
+            uid: "carplay-uid",
+            portName: "CarPlay",
+            isExternal: AudioRouteChangePolicy.isExternalAudioOutput(.carAudio)
+        )
+        let airPlayDevice = AudioRoutePortDescriptor(
+            uid: "airplay-uid",
+            portName: "Living Room",
+            isExternal: AudioRouteChangePolicy.isExternalAudioOutput(.airPlay)
+        )
+
+        XCTAssertTrue(AudioRouteChangePolicy.hasExternalOutput(in: [btDevice]))
+        XCTAssertTrue(AudioRouteChangePolicy.hasExternalOutput(in: [carPlayDevice]))
+        XCTAssertTrue(AudioRouteChangePolicy.hasExternalOutput(in: [airPlayDevice]))
+
+        // Within the 20s disconnect window on an external output -> auto-resume is allowed.
+        XCTAssertTrue(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: pausedAt, currentOutputs: [btDevice], now: now))
+        XCTAssertTrue(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: pausedAt, currentOutputs: [carPlayDevice], now: now))
+        XCTAssertTrue(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: pausedAt, currentOutputs: [airPlayDevice], now: now))
+
+        // Outside the 20s window or manual pause (nil) -> stays paused even on external output.
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(-25), currentOutputs: [btDevice], now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(5), currentOutputs: [btDevice], now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: nil, currentOutputs: [btDevice], now: now))
+        XCTAssertTrue(AudioRouteChangePolicy.isWithinAutoResumeWindow(pausedByDisconnectAt: pausedAt, now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.isWithinAutoResumeWindow(pausedByDisconnectAt: now.addingTimeInterval(-25), now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.isWithinAutoResumeWindow(pausedByDisconnectAt: nil, now: now))
     }
 
     func testRouteChangeToBuiltInSpeakerNeverAutoResumes() {
@@ -372,6 +431,8 @@ final class PlaybackAndDSPTests: XCTestCase {
         XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.bluetoothHFP))
         XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.headphones))
         XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.carAudio))
+        XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.airPlay))
+        XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.HDMI))
         XCTAssertFalse(AudioRouteChangePolicy.isExternalAudioOutput(.builtInSpeaker))
         XCTAssertFalse(AudioRouteChangePolicy.isExternalAudioOutput(.builtInReceiver))
     }

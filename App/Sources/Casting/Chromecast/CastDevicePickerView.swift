@@ -59,7 +59,7 @@ public struct CastDevicePickerView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        coordinator.startDiscovery()
+                        coordinator.refreshDiscovery()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -68,9 +68,6 @@ public struct CastDevicePickerView: View {
             }
             .onAppear {
                 coordinator.startDiscovery()
-            }
-            .onDisappear {
-                coordinator.stopDiscovery()
             }
         }
     }
@@ -126,11 +123,12 @@ public struct CastDevicePickerView: View {
             } else {
                 ForEach(coordinator.discoveredDevices) { device in
                     Button {
-                        coordinator.selectDevice(device)
-                        dismiss()
+                        if coordinator.selectDevice(device) {
+                            dismiss()
+                        }
                     } label: {
                         HStack {
-                            Image(systemName: "hifispeaker.fill")
+                            Image(systemName: device.isGroup ? "hifispeaker.2.fill" : "hifispeaker.fill")
                                 .foregroundStyle(.primary)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(device.friendlyName)
@@ -143,9 +141,9 @@ public struct CastDevicePickerView: View {
                                 }
                             }
                             Spacer()
-                            if coordinator.isConnecting {
+                            if coordinator.connectingDeviceID == device.id {
                                 ProgressView()
-                            } else if coordinator.connectedDeviceName == device.friendlyName && coordinator.isConnected {
+                            } else if coordinator.connectedDeviceID == device.id && coordinator.isConnected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.tint)
                             }

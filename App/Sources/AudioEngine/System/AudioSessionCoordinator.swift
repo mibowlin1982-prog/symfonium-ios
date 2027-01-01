@@ -81,9 +81,15 @@ public enum AudioRouteChangePolicy {
         }
     }
 
+    /// Returns `true` when at least one output descriptor is an external audio device
+    /// (Bluetooth, headphones, CarPlay, AirPlay, USB, line out, or HDMI).
+    public static func hasExternalOutput(in outputs: [AudioRoutePortDescriptor]) -> Bool {
+        outputs.contains(where: \.isExternal)
+    }
+
     /// Returns `true` only when playback was paused by an automatic route disconnect
     /// within `windowSeconds` (and NOT manually paused by the user).
-    public static func shouldAutoResume(
+    public static func isWithinAutoResumeWindow(
         pausedByDisconnectAt: Date?,
         now: Date = Date(),
         windowSeconds: TimeInterval = defaultAutoResumeWindow
@@ -91,6 +97,38 @@ public enum AudioRouteChangePolicy {
         guard let pausedByDisconnectAt else { return false }
         let elapsed = now.timeIntervalSince(pausedByDisconnectAt)
         return elapsed >= 0 && elapsed <= windowSeconds
+    }
+
+    /// Returns `true` only when playback was paused by an automatic route disconnect
+    /// within `windowSeconds` (and NOT manually paused by the user) AND an external
+    /// output port is currently active (never auto-resume onto built-in speaker/receiver).
+    public static func shouldAutoResume(
+        pausedByDisconnectAt: Date?,
+        hasExternalOutput: Bool,
+        now: Date = Date(),
+        windowSeconds: TimeInterval = defaultAutoResumeWindow
+    ) -> Bool {
+        guard hasExternalOutput else { return false }
+        return isWithinAutoResumeWindow(
+            pausedByDisconnectAt: pausedByDisconnectAt,
+            now: now,
+            windowSeconds: windowSeconds
+        )
+    }
+
+    /// Convenience overload checking `currentOutputs` for an active external output port.
+    public static func shouldAutoResume(
+        pausedByDisconnectAt: Date?,
+        currentOutputs: [AudioRoutePortDescriptor],
+        now: Date = Date(),
+        windowSeconds: TimeInterval = defaultAutoResumeWindow
+    ) -> Bool {
+        shouldAutoResume(
+            pausedByDisconnectAt: pausedByDisconnectAt,
+            hasExternalOutput: hasExternalOutput(in: currentOutputs),
+            now: now,
+            windowSeconds: windowSeconds
+        )
     }
 }
 
@@ -138,6 +176,21 @@ public final class AudioSessionCoordinator {
         try session.setActive(true)
         isSessionActive = true
         refreshRouteDescription()
+    }
+
+    /// Returns whether the live `AVAudioSession` output route contains an external port
+    /// along with a human-readable description of the current output port names.
+    public func currentOutputStatus() -> (hasExternalOutput: Bool, routeDescription: String) {
+        let outputs = Self.currentPortDescriptors()
+        let hasExternal = AudioRouteChangePolicy.hasExternalOutput(in: outputs)
+        let description = outputs.map(\.portName).joined(separator: ", ")
+        return (hasExternal, description)
+    }
+
+    /// Whether the active audio route currently includes at least one external output
+    /// (Bluetooth, headphones, CarPlay, AirPlay, USB, line out, HDMI).
+    public var hasExternalOutput: Bool {
+        AudioRouteChangePolicy.hasExternalOutput(in: Self.currentPortDescriptors())
     }
 
     /// Deactivates the audio session when playback is fully stopped.
