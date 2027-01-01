@@ -302,14 +302,92 @@ extension AppEnvironment {
         }
     }
 
-    /// Returns albums for `artistID`.
+    /// Returns albums for `artistID`, including compilation albums containing any track by that artist.
     public func albums(forArtist artistID: UUID) async -> [AlbumSummary] {
-        await fetchAlbumSummaries(
-            whereClause: "a.artist_id = ?",
+        let idStr = artistID.uuidString
+        return await fetchAlbumSummaries(
+            whereClause: "a.artist_id = ? OR a.id IN (SELECT DISTINCT album_id FROM tracks WHERE artist_id = ? AND album_id IS NOT NULL)",
             orderClause: "COALESCE(a.year, 0) DESC, a.title COLLATE NOCASE ASC",
             limit: nil,
-            arguments: [artistID.uuidString]
+            arguments: [idStr, idStr]
         )
+    }
+
+    /// Resolves the `AlbumSummary` corresponding to `track` (by `albumID` first, then by album title).
+    public func albumSummary(for track: Track) async -> AlbumSummary? {
+        if let albumID = track.albumID {
+            let matches = await fetchAlbumSummaries(
+                whereClause: "a.id = ?",
+                orderClause: "a.title COLLATE NOCASE ASC",
+                limit: 1,
+                arguments: [albumID.uuidString]
+            )
+            if let first = matches.first {
+                return first
+            }
+        }
+        let trimmedTitle = track.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedTitle.isEmpty else { return nil }
+        let matches = await fetchAlbumSummaries(
+            whereClause: "LOWER(a.title) = LOWER(?)",
+            orderClause: "a.track_count DESC",
+            limit: 1,
+            arguments: [trimmedTitle]
+        )
+        return matches.first
+    }
+
+    /// Resolves the `ArtistSummary` corresponding to `track` (by `artistID` first, then by artist name).
+    public func artistSummary(for track: Track) async -> ArtistSummary? {
+        do {
+            return try await database.dbWriter.read { db in
+                if let artistID = track.artistID,
+                   let row = try Row.fetchOne(
+                       db,
+                       sql: """
+                           SELECT id, name, sort_name, is_album_artist, album_count, track_count, artwork_hash
+                           FROM artists WHERE id = ? LIMIT 1
+                           """,
+                       arguments: [artistID.uuidString]
+                   ),
+                   let idStr: String = row["id"], let uuid = UUID(uuidString: idStr) {
+                    return ArtistSummary(
+                        id: uuid,
+                        name: row["name"] ?? track.artistName,
+                        sortName: row["sort_name"],
+                        isAlbumArtist: row["is_album_artist"] ?? true,
+                        albumCount: row["album_count"] ?? 0,
+                        trackCount: row["track_count"] ?? 0,
+                        artworkHash: row["artwork_hash"]
+                    )
+                }
+
+                let trimmedName = track.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedName.isEmpty,
+                      let row = try Row.fetchOne(
+                          db,
+                          sql: """
+                              SELECT id, name, sort_name, is_album_artist, album_count, track_count, artwork_hash
+                              FROM artists WHERE LOWER(name) = LOWER(?) LIMIT 1
+                              """,
+                          arguments: [trimmedName]
+                      ),
+                      let idStr: String = row["id"], let uuid = UUID(uuidString: idStr) else {
+                    return nil
+                }
+                return ArtistSummary(
+                    id: uuid,
+                    name: row["name"] ?? trimmedName,
+                    sortName: row["sort_name"],
+                    isAlbumArtist: row["is_album_artist"] ?? true,
+                    albumCount: row["album_count"] ?? 0,
+                    trackCount: row["track_count"] ?? 0,
+                    artworkHash: row["artwork_hash"]
+                )
+            }
+        } catch {
+            return nil
+        }
     }
 
     /// Returns tracks for `artistID`.

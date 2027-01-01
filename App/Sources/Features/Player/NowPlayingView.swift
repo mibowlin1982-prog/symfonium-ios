@@ -113,6 +113,13 @@ public struct NowPlayingView: View {
         self.onTapCast = onTapCast
     }
 
+    private var artworkTaskKey: String {
+        guard let track = engine.currentTrack else { return "none" }
+        let hash = env?.effectiveArtworkHash(for: track) ?? track.artworkHash
+        let refreshVersion = ArtworkRefreshCenter.shared.version(for: hash)
+        return "\(track.id.uuidString)_\(refreshVersion)"
+    }
+
     private var displayedElapsed: TimeInterval {
         isScrubbing ? scrubTime : engine.elapsedTime
     }
@@ -200,7 +207,7 @@ public struct NowPlayingView: View {
             }
         }
         .preferredColorScheme(.light)
-        .task(id: engine.currentTrack?.id) {
+        .task(id: artworkTaskKey) {
             optimisticFavorite = nil
             await loadArtworkAndPalette()
             await loadLyricsIfNeeded()
@@ -606,23 +613,47 @@ public struct NowPlayingView: View {
                 .lineLimit(2)
 
             if let album = TrackDisplayHelper.displayAlbum(for: track) {
-                Text(album)
-                    .font(.system(size: isCompact ? 15 : 17, weight: .regular))
+                Button {
+                    onSelectAlbum?(track)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(album)
+                            .font(.system(size: isCompact ? 15 : 17, weight: .regular))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(1)
+                        if onSelectAlbum != nil {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .opacity(0.55)
+                        }
+                    }
                     .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(1)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(onSelectAlbum == nil)
+                .accessibilityLabel("前往專輯：\(album)")
             }
 
             Button {
                 onSelectArtist?(track)
             } label: {
-                Text(TrackDisplayHelper.displayArtist(for: track))
-                    .font(.system(size: isCompact ? 14 : 16, weight: .medium))
-                    .foregroundStyle(warmPalette.inkPrimary.swiftUIColor.opacity(0.86))
-                    .lineLimit(1)
+                HStack(spacing: 3) {
+                    Text(TrackDisplayHelper.displayArtist(for: track))
+                        .font(.system(size: isCompact ? 14 : 16, weight: .medium))
+                        .lineLimit(1)
+                    if onSelectArtist != nil {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .opacity(0.5)
+                    }
+                }
+                .foregroundStyle(warmPalette.inkPrimary.swiftUIColor.opacity(0.86))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(onSelectArtist == nil)
+            .accessibilityLabel("前往演出者：\(TrackDisplayHelper.displayArtist(for: track))")
 
             HStack(spacing: 8) {
                 // Subtle audio quality / cast pill

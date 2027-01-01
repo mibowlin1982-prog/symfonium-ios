@@ -249,6 +249,83 @@ final class MetadataAndLyricsTests: XCTestCase {
         XCTAssertEqual(tags.album, "SET UP TIME #3")
     }
 
+    func testHeaderOnlyTagReaderID3v22PICUnsyncAndTrailingPadding() {
+        // 1. ID3v2.2 with 3-byte frame IDs and PIC front cover
+        let sampleJPEG = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9])
+        var v22Body = Data()
+        func appendV22Frame(id: String, payload: Data) {
+            v22Body.append(Data(id.utf8))
+            let len = payload.count
+            v22Body.append(contentsOf: [UInt8((len >> 16) & 0xFF), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
+            v22Body.append(payload)
+        }
+        appendV22Frame(id: "TT2", payload: Data([0x00]) + Data("Naked".utf8))
+        appendV22Frame(id: "TP1", payload: Data([0x00]) + Data("Namie Amuro".utf8))
+        appendV22Frame(id: "TAL", payload: Data([0x00]) + Data("Play".utf8))
+        var picPayload = Data([0x00]) // ISO-8859-1
+        picPayload.append(Data("JPG".utf8))
+        picPayload.append(0x03) // Front cover
+        picPayload.append(0x00) // Empty description terminator
+        picPayload.append(sampleJPEG)
+        appendV22Frame(id: "PIC", payload: picPayload)
+
+        var v22Header = Data("ID3".utf8)
+        v22Header.append(contentsOf: [0x02, 0x00, 0x00])
+        let v22Size = v22Body.count
+        v22Header.append(contentsOf: [
+            UInt8((v22Size >> 21) & 0x7F),
+            UInt8((v22Size >> 14) & 0x7F),
+            UInt8((v22Size >> 7) & 0x7F),
+            UInt8(v22Size & 0x7F)
+        ])
+        v22Header.append(v22Body)
+
+        let v22Tags = HeaderOnlyTagReader.parseID3(headerData: v22Header)
+        XCTAssertEqual(v22Tags.title, "Naked")
+        XCTAssertEqual(v22Tags.artist, "Namie Amuro")
+        XCTAssertEqual(v22Tags.album, "Play")
+        XCTAssertEqual(v22Tags.coverArtData, sampleJPEG)
+        XCTAssertTrue(ArtworkCache.isCompleteImageData(v22Tags.coverArtData ?? Data()))
+
+        // 2. ID3v2.3 global unsynchronisation (flags = 0x80) wrapping APIC JPEG
+        var apicPayload = Data([0x00])
+        apicPayload.append(Data("image/jpeg".utf8))
+        apicPayload.append(0x00)
+        apicPayload.append(0x03) // Front cover
+        apicPayload.append(0x00) // Empty description
+        apicPayload.append(sampleJPEG)
+
+        var rawV23Body = Data("APIC".utf8)
+        rawV23Body.append(contentsOf: Self.uint32BE(UInt32(apicPayload.count)))
+        rawV23Body.append(contentsOf: [0x00, 0x00])
+        rawV23Body.append(apicPayload)
+
+        // Apply unsynchronisation: insert 0x00 after every 0xFF
+        var unsyncedBody = Data()
+        for byte in rawV23Body {
+            unsyncedBody.append(byte)
+            if byte == 0xFF { unsyncedBody.append(0x00) }
+        }
+        var unsyncHeader = Data("ID3".utf8)
+        unsyncHeader.append(contentsOf: [0x03, 0x00, 0x80])
+        let uSize = unsyncedBody.count
+        unsyncHeader.append(contentsOf: [
+            UInt8((uSize >> 21) & 0x7F),
+            UInt8((uSize >> 14) & 0x7F),
+            UInt8((uSize >> 7) & 0x7F),
+            UInt8(uSize & 0x7F)
+        ])
+        unsyncHeader.append(unsyncedBody)
+
+        let unsyncTags = HeaderOnlyTagReader.parseID3(headerData: unsyncHeader)
+        XCTAssertEqual(unsyncTags.coverArtData, sampleJPEG)
+        XCTAssertTrue(ArtworkCache.isCompleteImageData(unsyncTags.coverArtData ?? Data()))
+
+        // 3. Trailing null padding > 64 bytes after JPEG EOI must still pass completeness check
+        let paddedJPEG = sampleJPEG + Data(repeating: 0x00, count: 256)
+        XCTAssertTrue(ArtworkCache.isCompleteImageData(paddedJPEG))
+    }
+
     // MARK: - ArtworkCache Tests
 
     func testArtworkCacheSidecarNFCNFDMatchingAndPriority() async throws {

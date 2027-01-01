@@ -522,6 +522,11 @@ public actor IncrementalLibraryScanner {
 
     /// Recomputes `artists` and `albums` rows from all indexed `tracks` and updates foreign keys
     /// (`artist_id`, `album_id`, `artwork_hash`), preserving existing album/artist IDs whenever possible.
+    ///
+    /// Compilation albums (multiple distinct artists sharing the same album title in the same album
+    /// folder / `CD1`–`CD2` subfolders, or tagged with a compilation album artist such as
+    /// `Various Artists` / `合輯`) are merged into a single `Album` row while keeping each track's
+    /// individual `artist_id` intact.
     public static func rebuildAlbumsAndArtists(in db: Database) throws {
         let allTracks = try Track.fetchAll(db)
         let existingArtists = try Artist.fetchAll(db)
@@ -533,17 +538,126 @@ public actor IncrementalLibraryScanner {
             artistIDByKey[key] = artist.id
         }
 
-        var albumByKey: [String: Album] = [:]
+        var existingAlbumByGroupKey: [String: Album] = [:]
+        var existingAlbumByTitleKey: [String: [Album]] = [:]
         for album in existingAlbums {
             let key = albumGroupKey(title: album.title, albumArtist: album.albumArtist)
-            albumByKey[key] = album
+            existingAlbumByGroupKey[key] = album
+            existingAlbumByTitleKey[normalizeGroupKey(album.title), default: []].append(album)
+        }
+
+        struct PreparedTrack {
+            let track: Track
+            let albumDisplay: String
+            let titleKey: String
+            let explicitAlbumArtist: String?
+            let artistDisplay: String
+            let trackArtistDisplay: String
+            let artistKey: String
+            let trackArtistKey: String
+            let canonicalFolder: String
+            let isCompilationArtist: Bool
+            let artHash: String
+        }
+
+        let prepared: [PreparedTrack] = allTracks.map { track in
+            let explicitAlbumArtist = normalizedNonEmpty(track.albumArtistName)
+            let trackArtistDisplay = normalizedNonEmpty(track.artistName) ?? explicitAlbumArtist ?? "Unknown Artist"
+            let artistDisplay = explicitAlbumArtist ?? trackArtistDisplay
+            let albumDisplay = normalizedNonEmpty(track.albumTitle) ?? inferredAlbumTitle(from: track.filePath)
+            let titleKey = normalizeGroupKey(albumDisplay)
+            let artistKey = normalizeGroupKey(artistDisplay)
+            let trackArtistKey = normalizeGroupKey(trackArtistDisplay)
+            let canonicalFolder = canonicalAlbumFolder(for: track.filePath)
+            let isCompArtist = explicitAlbumArtist.map { isCompilationArtistName($0) } ?? false
+            let artHash = normalizedNonEmpty(track.artworkHash)
+                ?? ArtworkCache.albumHash(albumTitle: albumDisplay, albumArtist: artistDisplay)
+            return PreparedTrack(
+                track: track,
+                albumDisplay: albumDisplay,
+                titleKey: titleKey,
+                explicitAlbumArtist: explicitAlbumArtist,
+                artistDisplay: artistDisplay,
+                trackArtistDisplay: trackArtistDisplay,
+                artistKey: artistKey,
+                trackArtistKey: trackArtistKey,
+                canonicalFolder: canonicalFolder,
+                isCompilationArtist: isCompArtist,
+                artHash: artHash
+            )
+        }
+
+        // Partition indices by normalized album title and union tracks that belong to the same album.
+        var parent = Array(0..<prepared.count)
+        func find(_ x: Int) -> Int {
+            var root = x
+            while parent[root] != root {
+                root = parent[root]
+            }
+            var cur = x
+            while parent[cur] != root {
+                let next = parent[cur]
+                parent[cur] = root
+                cur = next
+            }
+            return root
+        }
+        func union(_ a: Int, _ b: Int) {
+            let ra = find(a)
+            let rb = find(b)
+            if ra != rb {
+                parent[rb] = ra
+            }
+        }
+
+        var indicesByTitle: [String: [Int]] = [:]
+        for idx in prepared.indices {
+            indicesByTitle[prepared[idx].titleKey, default: []].append(idx)
+        }
+
+        for indices in indicesByTitle.values where indices.count > 1 {
+            // 1. Same canonical folder (handles compilation folders and CD1/CD2 subfolders).
+            var firstByFolder: [String: Int] = [:]
+            // 2. Same normalized effective artist (handles multi-folder identical albums by same artist).
+            var firstByArtist: [String: Int] = [:]
+            // 3. Explicit compilation album artist ("Various Artists", "合輯", etc.).
+            var firstCompilationIndex: Int?
+
+            for idx in indices {
+                let item = prepared[idx]
+                if !item.canonicalFolder.isEmpty {
+                    if let other = firstByFolder[item.canonicalFolder] {
+                        union(other, idx)
+                    } else {
+                        firstByFolder[item.canonicalFolder] = idx
+                    }
+                }
+                if let other = firstByArtist[item.artistKey] {
+                    union(other, idx)
+                } else {
+                    firstByArtist[item.artistKey] = idx
+                }
+                if item.isCompilationArtist {
+                    if let other = firstCompilationIndex {
+                        union(other, idx)
+                    } else {
+                        firstCompilationIndex = idx
+                    }
+                }
+            }
+        }
+
+        // Collect merged album clusters.
+        var clusters: [Int: [Int]] = [:]
+        for idx in prepared.indices {
+            clusters[find(idx), default: []].append(idx)
         }
 
         struct ArtistAgg {
             var id: UUID
             var name: String
             var isAlbumArtist: Bool
-            var albumKeys: Set<String>
+            var albumKeys: Set<UUID>
             var trackCount: Int
             var artworkHash: String?
         }
@@ -552,7 +666,7 @@ public actor IncrementalLibraryScanner {
             var id: UUID
             var title: String
             var albumArtist: String
-            var artistID: UUID
+            var artistID: UUID?
             var year: Int?
             var genre: String?
             var trackCount: Int
@@ -561,91 +675,130 @@ public actor IncrementalLibraryScanner {
             var addedAt: Date
         }
 
+        let cachesArtworkDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Artwork", isDirectory: true)
+
+        func hasCachedArtworkFile(_ hash: String?) -> Bool {
+            guard let hash, !hash.isEmpty, let dir = cachesArtworkDir else { return false }
+            return FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(hash)_300.jpg").path)
+        }
+
         var artistAggs: [String: ArtistAgg] = [:]
-        var albumAggs: [String: AlbumAgg] = [:]
+        var albumAggs: [UUID: AlbumAgg] = [:]
         var trackLinks: [(trackID: String, albumID: UUID, artistID: UUID, artworkHash: String)] = []
 
-        for track in allTracks {
-            let artistDisplay = normalizedNonEmpty(track.albumArtistName)
-                ?? normalizedNonEmpty(track.artistName)
-                ?? "Unknown Artist"
-            let trackArtistDisplay = normalizedNonEmpty(track.artistName) ?? artistDisplay
-            let albumDisplay = normalizedNonEmpty(track.albumTitle) ?? inferredAlbumTitle(from: track.filePath)
+        for memberIndices in clusters.values {
+            let members = memberIndices.map { prepared[$0] }
+            guard let first = members.first else { continue }
 
-            let artistKey = normalizeGroupKey(artistDisplay)
-            let artistID = artistIDByKey[artistKey] ?? UUID()
-            artistIDByKey[artistKey] = artistID
+            let distinctExplicitAlbumArtists = Set(members.compactMap { $0.explicitAlbumArtist.map(normalizeGroupKey) })
+            let distinctTrackArtists = Set(members.map { $0.trackArtistKey })
+            let isMergedCompilation = distinctTrackArtists.count > 1 && distinctExplicitAlbumArtists.count != 1
 
-            let artHash = normalizedNonEmpty(track.artworkHash)
-                ?? ArtworkCache.albumHash(albumTitle: albumDisplay, albumArtist: artistDisplay)
-
-            let albumKey = albumGroupKey(title: albumDisplay, albumArtist: artistDisplay)
-            var albumAgg = albumAggs[albumKey] ?? {
-                let existing = albumByKey[albumKey]
-                return AlbumAgg(
-                    id: existing?.id ?? UUID(),
-                    title: albumDisplay,
-                    albumArtist: artistDisplay,
-                    artistID: artistID,
-                    year: track.year ?? existing?.year,
-                    genre: normalizedNonEmpty(track.genre) ?? existing?.genre,
-                    trackCount: 0,
-                    totalDuration: 0,
-                    artworkHash: existing?.artworkHash ?? artHash,
-                    addedAt: existing?.addedAt ?? track.addedAt
-                )
-            }()
-
-            albumAgg.trackCount += 1
-            albumAgg.totalDuration += max(0, track.duration)
-            if albumAgg.year == nil { albumAgg.year = track.year }
-            if albumAgg.genre == nil { albumAgg.genre = normalizedNonEmpty(track.genre) }
-            if albumAgg.artworkHash == nil { albumAgg.artworkHash = artHash }
-            if track.addedAt < albumAgg.addedAt { albumAgg.addedAt = track.addedAt }
-            albumAggs[albumKey] = albumAgg
-
-            var artistAgg = artistAggs[artistKey] ?? ArtistAgg(
-                id: artistID,
-                name: artistDisplay,
-                isAlbumArtist: true,
-                albumKeys: [],
-                trackCount: 0,
-                artworkHash: artHash
-            )
-            artistAgg.albumKeys.insert(albumKey)
-            artistAgg.trackCount += 1
-            if artistAgg.artworkHash == nil { artistAgg.artworkHash = artHash }
-            artistAggs[artistKey] = artistAgg
-
-            // Track-specific artist if different from album artist.
-            let trackArtistKey = normalizeGroupKey(trackArtistDisplay)
-            let resolvedTrackArtistID: UUID
-            if trackArtistKey != artistKey {
-                let tid = artistIDByKey[trackArtistKey] ?? UUID()
-                artistIDByKey[trackArtistKey] = tid
-                var tAgg = artistAggs[trackArtistKey] ?? ArtistAgg(
-                    id: tid,
-                    name: trackArtistDisplay,
-                    isAlbumArtist: false,
-                    albumKeys: [],
-                    trackCount: 0,
-                    artworkHash: artHash
-                )
-                tAgg.albumKeys.insert(albumKey)
-                tAgg.trackCount += 1
-                if tAgg.artworkHash == nil { tAgg.artworkHash = artHash }
-                artistAggs[trackArtistKey] = tAgg
-                resolvedTrackArtistID = tid
+            let resolvedAlbumArtist: String
+            if distinctExplicitAlbumArtists.count == 1,
+               let shared = members.compactMap(\.explicitAlbumArtist).first {
+                resolvedAlbumArtist = shared
+            } else if isMergedCompilation {
+                resolvedAlbumArtist = "合輯"
             } else {
-                resolvedTrackArtistID = artistID
+                resolvedAlbumArtist = first.artistDisplay
             }
 
-            trackLinks.append((
-                trackID: track.id.uuidString,
-                albumID: albumAgg.id,
-                artistID: resolvedTrackArtistID,
-                artworkHash: albumAgg.artworkHash ?? artHash
-            ))
+            let resolvedAlbumArtistKey = normalizeGroupKey(resolvedAlbumArtist)
+            let isAlbumArtistVirtual = isMergedCompilation || isCompilationArtistName(resolvedAlbumArtist)
+
+            // Resolve album artist ID (keep nil for virtual compilation "合輯" so it doesn't clutter Artists tab).
+            let albumArtistID: UUID?
+            if isAlbumArtistVirtual {
+                albumArtistID = nil
+            } else {
+                let id = artistIDByKey[resolvedAlbumArtistKey] ?? UUID()
+                artistIDByKey[resolvedAlbumArtistKey] = id
+                albumArtistID = id
+            }
+
+            // Preserve an existing Album ID when available so navigation/state remains stable.
+            let exactGroupKey = albumGroupKey(title: first.albumDisplay, albumArtist: resolvedAlbumArtist)
+            let existingAlbum = existingAlbumByGroupKey[exactGroupKey]
+                ?? members.lazy.compactMap { existingAlbumByGroupKey[albumGroupKey(title: $0.albumDisplay, albumArtist: $0.artistDisplay)] }.first
+                ?? (existingAlbumByTitleKey[first.titleKey]?.count == 1 ? existingAlbumByTitleKey[first.titleKey]?.first : nil)
+
+            let albumID = existingAlbum?.id ?? UUID()
+
+            // Prefer an artwork hash that already exists on disk in Caches/Artwork.
+            let candidateHashes = members.map(\.artHash)
+            let preferredArtHash = candidateHashes.first(where: { hasCachedArtworkFile($0) })
+                ?? (hasCachedArtworkFile(existingAlbum?.artworkHash) ? existingAlbum?.artworkHash : nil)
+                ?? candidateHashes.first
+                ?? existingAlbum?.artworkHash
+
+            var albumAgg = AlbumAgg(
+                id: albumID,
+                title: first.albumDisplay,
+                albumArtist: resolvedAlbumArtist,
+                artistID: albumArtistID,
+                year: existingAlbum?.year,
+                genre: existingAlbum?.genre,
+                trackCount: 0,
+                totalDuration: 0,
+                artworkHash: preferredArtHash,
+                addedAt: existingAlbum?.addedAt ?? first.track.addedAt
+            )
+
+            for item in members {
+                albumAgg.trackCount += 1
+                albumAgg.totalDuration += max(0, item.track.duration)
+                if albumAgg.year == nil { albumAgg.year = item.track.year }
+                if albumAgg.genre == nil { albumAgg.genre = normalizedNonEmpty(item.track.genre) }
+                if item.track.addedAt < albumAgg.addedAt { albumAgg.addedAt = item.track.addedAt }
+
+                // Register the album artist when non-virtual.
+                if let albumArtistID {
+                    var aAgg = artistAggs[resolvedAlbumArtistKey] ?? ArtistAgg(
+                        id: albumArtistID,
+                        name: resolvedAlbumArtist,
+                        isAlbumArtist: true,
+                        albumKeys: [],
+                        trackCount: 0,
+                        artworkHash: albumAgg.artworkHash ?? item.artHash
+                    )
+                    aAgg.albumKeys.insert(albumID)
+                    aAgg.isAlbumArtist = true
+                    if aAgg.artworkHash == nil { aAgg.artworkHash = albumAgg.artworkHash ?? item.artHash }
+                    if resolvedAlbumArtistKey == item.trackArtistKey {
+                        aAgg.trackCount += 1
+                    }
+                    artistAggs[resolvedAlbumArtistKey] = aAgg
+                }
+
+                // Always link each track to its own performer artist.
+                let trackArtistID = artistIDByKey[item.trackArtistKey] ?? UUID()
+                artistIDByKey[item.trackArtistKey] = trackArtistID
+                if albumArtistID == nil || item.trackArtistKey != resolvedAlbumArtistKey {
+                    var tAgg = artistAggs[item.trackArtistKey] ?? ArtistAgg(
+                        id: trackArtistID,
+                        name: item.trackArtistDisplay,
+                        isAlbumArtist: false,
+                        albumKeys: [],
+                        trackCount: 0,
+                        artworkHash: item.artHash
+                    )
+                    tAgg.albumKeys.insert(albumID)
+                    tAgg.trackCount += 1
+                    if tAgg.artworkHash == nil { tAgg.artworkHash = item.artHash }
+                    artistAggs[item.trackArtistKey] = tAgg
+                }
+
+                trackLinks.append((
+                    trackID: item.track.id.uuidString,
+                    albumID: albumID,
+                    artistID: trackArtistID,
+                    artworkHash: albumAgg.artworkHash ?? item.artHash
+                ))
+            }
+
+            albumAggs[albumID] = albumAgg
         }
 
         // Upsert artists and remove stale ones.
@@ -696,6 +849,32 @@ public actor IncrementalLibraryScanner {
         for artist in existingArtists where !validArtistIDs.contains(artist.id.uuidString) {
             try db.execute(sql: "DELETE FROM artists WHERE id = ?", arguments: [artist.id.uuidString])
         }
+    }
+
+    private static func isCompilationArtistName(_ raw: String) -> Bool {
+        let key = normalizeGroupKey(raw)
+        switch key {
+        case "various artists", "various", "va", "合輯", "合辑", "群星", "オムニバス", "omnibus", "soundtrack", "ost":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func canonicalAlbumFolder(for filePath: String) -> String {
+        var dir = (filePath as NSString).deletingLastPathComponent
+        let lastComponent = (dir as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let discPrefixes = ["cd", "disc", "disk"]
+        for prefix in discPrefixes {
+            if lastComponent.hasPrefix(prefix) {
+                let suffix = lastComponent.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+                if !suffix.isEmpty && suffix.allSatisfy(\.isNumber) {
+                    dir = (dir as NSString).deletingLastPathComponent
+                    break
+                }
+            }
+        }
+        return normalizeGroupKey(dir)
     }
 
     private static func normalizeGroupKey(_ raw: String) -> String {

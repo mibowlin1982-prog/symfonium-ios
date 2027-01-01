@@ -172,14 +172,14 @@ public struct HeaderOnlyTagReader: Sendable {
 
         // Default to ID3v2 / MPEG (MP3, etc.) with optional 128-byte ID3v1 tail read.
         // Only expand when the initial 128 KB header read actually filled up AND the ID3v2 tag
-        // extends past it (common with embedded APIC covers > 128 KB).
+        // extends past it (common with embedded APIC/PIC covers > 128 KB).
         var mp3Header = headerData
         if mp3Header.count >= 10,
            mp3Header.count >= initialLength,
            mp3Header[0] == 0x49, mp3Header[1] == 0x44, mp3Header[2] == 0x33 {
             let tagTotalEnd = 10 + Self.readSyncSafeInt(mp3Header, at: 6)
             if tagTotalEnd > mp3Header.count {
-                let desiredLength = min(tagTotalEnd + 8192, 4 * 1024 * 1024)
+                let desiredLength = min(tagTotalEnd + 8192, 6 * 1024 * 1024)
                 let cappedLength: Int
                 if let resolvedSize, resolvedSize > 0 {
                     cappedLength = Int(min(Int64(desiredLength), resolvedSize))
@@ -385,7 +385,8 @@ public struct HeaderOnlyTagReader: Sendable {
 
     // MARK: - ID3v2 + ID3v1 Parser
 
-    /// Parses ID3v2.3/v2.4 frames, MPEG audio frame header, and optional 128-byte ID3v1 tail.
+    /// Parses ID3v2.2/v2.3/v2.4 frames (including unsynchronisation and `PIC`/`APIC`),
+    /// MPEG audio frame header, and optional 128-byte ID3v1 tail.
     public static func parseID3(
         headerData: Data,
         tailData: Data? = nil,
@@ -393,38 +394,125 @@ public struct HeaderOnlyTagReader: Sendable {
     ) -> AudioTagMetadata {
         var meta = AudioTagMetadata(codec: "MP3")
         var audioStartOffset = 0
+        var hasFrontCover = false
 
         if headerData.count >= 10,
            headerData[0] == 0x49, headerData[1] == 0x44, headerData[2] == 0x33 { // "ID3"
             let majorVersion = headerData[3]
             let flags = headerData[5]
+            let globalUnsync = (flags & 0x80) != 0
             let tagSize = readSyncSafeInt(headerData, at: 6)
-            let tagEnd = min(headerData.count, 10 + tagSize)
+            let rawTagEnd = min(headerData.count, 10 + tagSize)
             audioStartOffset = 10 + tagSize
 
-            var cursor = 10
-            if (flags & 0x40) != 0, cursor + 4 <= tagEnd {
+            // In ID3v2.2 and ID3v2.3, unsynchronisation applies across the whole tag body.
+            let bodyData: Data
+            let bodyBaseOffset: Int
+            if globalUnsync && majorVersion <= 3 {
+                bodyData = removeID3Unsynchronisation(headerData[10..<rawTagEnd])
+                bodyBaseOffset = 10
+            } else {
+                bodyData = Data(headerData[10..<rawTagEnd])
+                bodyBaseOffset = 10
+            }
+
+            let tagEnd = bodyData.count
+            var cursor = 0
+            if majorVersion >= 3, (flags & 0x40) != 0, cursor + 4 <= tagEnd {
                 let extSize = majorVersion == 4
-                    ? readSyncSafeInt(headerData, at: cursor)
-                    : Int(readUInt32BE(headerData, at: cursor))
+                    ? readSyncSafeInt(bodyData, at: cursor)
+                    : Int(readUInt32BE(bodyData, at: cursor))
                 cursor += max(4, extSize)
             }
 
-            while cursor + 10 <= tagEnd {
-                let frameIDBytes = headerData[cursor..<(cursor + 4)]
-                if frameIDBytes.allSatisfy({ $0 == 0 }) { break }
-                guard let frameID = String(data: Data(frameIDBytes), encoding: .ascii) else { break }
+            if majorVersion == 2 {
+                // ID3v2.2: 3-byte frame ID + 3-byte big-endian size (6-byte header).
+                while cursor + 6 <= tagEnd {
+                    let frameIDBytes = bodyData[cursor..<(cursor + 3)]
+                    if frameIDBytes.allSatisfy({ $0 == 0 }) { break }
+                    guard let frameID = String(data: Data(frameIDBytes), encoding: .ascii) else { break }
 
-                let frameSize = majorVersion == 4
-                    ? readSyncSafeInt(headerData, at: cursor + 4)
-                    : Int(readUInt32BE(headerData, at: cursor + 4))
-                let payloadStart = cursor + 10
-                let payloadEnd = payloadStart + frameSize
-                guard frameSize > 0, payloadEnd <= tagEnd else { break }
+                    let frameSize = (Int(bodyData[cursor + 3]) << 16)
+                        | (Int(bodyData[cursor + 4]) << 8)
+                        | Int(bodyData[cursor + 5])
+                    let payloadStart = cursor + 6
+                    let payloadEnd = payloadStart + frameSize
+                    guard frameSize > 0, payloadEnd <= tagEnd else { break }
 
-                let payload = headerData[payloadStart..<payloadEnd]
-                parseID3Frame(id: frameID, payload: payload, payloadOffset: payloadStart, into: &meta)
-                cursor = payloadEnd
+                    let payload = bodyData[payloadStart..<payloadEnd]
+                    parseID3v22Frame(
+                        id: frameID,
+                        payload: payload,
+                        payloadOffset: bodyBaseOffset + payloadStart,
+                        hasFrontCover: &hasFrontCover,
+                        into: &meta
+                    )
+                    cursor = payloadEnd
+                }
+            } else {
+                // ID3v2.3 / ID3v2.4: 4-byte frame ID + 4-byte size + 2-byte flags (10-byte header).
+                while cursor + 10 <= tagEnd {
+                    let frameIDBytes = bodyData[cursor..<(cursor + 4)]
+                    if frameIDBytes.allSatisfy({ $0 == 0 }) { break }
+                    guard let frameID = String(data: Data(frameIDBytes), encoding: .ascii) else { break }
+
+                    let rawSizeBE = Int(readUInt32BE(bodyData, at: cursor + 4))
+                    let rawSizeSync = readSyncSafeInt(bodyData, at: cursor + 4)
+                    var frameSize: Int
+                    if majorVersion == 4 {
+                        // Some taggers write big-endian UInt32 sizes in v2.4 instead of sync-safe ints.
+                        let hasHighBit = (bodyData[cursor + 4] | bodyData[cursor + 5] | bodyData[cursor + 6] | bodyData[cursor + 7]) & 0x80 != 0
+                        if hasHighBit && rawSizeBE > 0 && (cursor + 10 + rawSizeBE <= tagEnd) {
+                            frameSize = rawSizeBE
+                        } else if cursor + 10 + rawSizeSync <= tagEnd {
+                            frameSize = rawSizeSync
+                            // Verify next frame ID if the sync-safe value disagrees with BE and leaves room.
+                            let syncNext = cursor + 10 + rawSizeSync
+                            let beNext = cursor + 10 + rawSizeBE
+                            if rawSizeBE != rawSizeSync,
+                               beNext <= tagEnd,
+                               syncNext + 4 <= tagEnd,
+                               !looksLikeValidID3FrameIDOrPadding(bodyData, at: syncNext),
+                               (beNext == tagEnd || looksLikeValidID3FrameIDOrPadding(bodyData, at: beNext)) {
+                                frameSize = rawSizeBE
+                            }
+                        } else if rawSizeBE > 0 && (cursor + 10 + rawSizeBE <= tagEnd) {
+                            frameSize = rawSizeBE
+                        } else {
+                            break
+                        }
+                    } else {
+                        frameSize = rawSizeBE
+                    }
+
+                    let frameFlags2 = bodyData[cursor + 9]
+                    var payloadStart = cursor + 10
+                    let payloadEnd = payloadStart + frameSize
+                    guard frameSize > 0, payloadEnd <= tagEnd else { break }
+
+                    var frameSlice = bodyData[payloadStart..<payloadEnd]
+                    if majorVersion == 4 {
+                        // Data length indicator flag (bit 0) prepends a 4-byte sync-safe length.
+                        if (frameFlags2 & 0x01) != 0, frameSlice.count >= 4 {
+                            frameSlice = frameSlice.dropFirst(4)
+                            payloadStart += 4
+                        }
+                        // Unsynchronisation flag (global or per-frame bit 1).
+                        if globalUnsync || (frameFlags2 & 0x02) != 0 {
+                            let deunsynced = removeID3Unsynchronisation(frameSlice)
+                            frameSlice = deunsynced[deunsynced.startIndex..<deunsynced.endIndex]
+                        }
+                    }
+
+                    parseID3Frame(
+                        id: frameID,
+                        payload: frameSlice,
+                        payloadOffset: bodyBaseOffset + payloadStart,
+                        hasFrontCover: &hasFrontCover,
+                        into: &meta
+                    )
+                    cursor = payloadEnd
+                }
             }
         }
 
@@ -442,10 +530,76 @@ public struct HeaderOnlyTagReader: Sendable {
         return meta
     }
 
+    private static func looksLikeValidID3FrameIDOrPadding(_ data: Data, at offset: Int) -> Bool {
+        guard offset + 4 <= data.count else { return false }
+        let slice = data[offset..<(offset + 4)]
+        if slice.allSatisfy({ $0 == 0 }) { return true }
+        return slice.allSatisfy { ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x30 && $0 <= 0x39) }
+    }
+
+    private static func removeID3Unsynchronisation(_ input: Data.SubSequence) -> Data {
+        var out = Data()
+        out.reserveCapacity(input.count)
+        var i = input.startIndex
+        while i < input.endIndex {
+            let byte = input[i]
+            out.append(byte)
+            if byte == 0xFF {
+                let next = input.index(after: i)
+                if next < input.endIndex && input[next] == 0x00 {
+                    i = input.index(after: next)
+                    continue
+                }
+            }
+            i = input.index(after: i)
+        }
+        return out
+    }
+
+    private static func parseID3v22Frame(
+        id: String,
+        payload: Data.SubSequence,
+        payloadOffset: Int,
+        hasFrontCover: inout Bool,
+        into meta: inout AudioTagMetadata
+    ) {
+        switch id {
+        case "TT2":
+            meta.title = meta.title ?? decodeID3Text(payload)
+        case "TP1":
+            meta.artist = meta.artist ?? decodeID3Text(payload)
+        case "TP2":
+            meta.albumArtist = meta.albumArtist ?? decodeID3Text(payload)
+        case "TAL":
+            meta.album = meta.album ?? decodeID3Text(payload)
+        case "TRK":
+            if let text = decodeID3Text(payload) {
+                meta.trackNumber = meta.trackNumber ?? parseLeadingInt(text)
+            }
+        case "TPA":
+            if let text = decodeID3Text(payload) {
+                meta.discNumber = meta.discNumber ?? parseLeadingInt(text)
+            }
+        case "TYE":
+            if let text = decodeID3Text(payload) {
+                meta.year = meta.year ?? parseYear(text)
+            }
+        case "TCO":
+            meta.genre = meta.genre ?? decodeID3Text(payload)
+        case "ULT":
+            meta.embeddedLyrics = meta.embeddedLyrics ?? decodeID3USLT(payload)
+        case "PIC":
+            parseID3PIC(payload, payloadOffset: payloadOffset, hasFrontCover: &hasFrontCover, into: &meta)
+        default:
+            break
+        }
+    }
+
     private static func parseID3Frame(
         id: String,
         payload: Data.SubSequence,
         payloadOffset: Int,
+        hasFrontCover: inout Bool,
         into meta: inout AudioTagMetadata
     ) {
         switch id {
@@ -476,7 +630,7 @@ public struct HeaderOnlyTagReader: Sendable {
         case "USLT":
             meta.embeddedLyrics = meta.embeddedLyrics ?? decodeID3USLT(payload)
         case "APIC":
-            parseID3APIC(payload, payloadOffset: payloadOffset, into: &meta)
+            parseID3APIC(payload, payloadOffset: payloadOffset, hasFrontCover: &hasFrontCover, into: &meta)
         default:
             break
         }
@@ -501,7 +655,58 @@ public struct HeaderOnlyTagReader: Sendable {
         return parts.first.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    private static func parseID3APIC(_ payload: Data.SubSequence, payloadOffset: Int, into meta: inout AudioTagMetadata) {
+    private static func parseID3PIC(
+        _ payload: Data.SubSequence,
+        payloadOffset: Int,
+        hasFrontCover: inout Bool,
+        into meta: inout AudioTagMetadata
+    ) {
+        // ID3v2.2 PIC: encoding (1) + imageFormat (3, e.g. "JPG"/"PNG") + pictureType (1) + description (null-term) + data
+        guard payload.count >= 6 else { return }
+        let encodingByte = payload[payload.startIndex]
+        let fmtStart = payload.startIndex + 1
+        let fmtEnd = fmtStart + 3
+        let formatStr = (String(data: Data(payload[fmtStart..<fmtEnd]), encoding: .ascii) ?? "JPG").uppercased()
+        let mimeType = formatStr == "PNG" ? "image/png" : "image/jpeg"
+
+        let pictureType = payload[fmtEnd]
+        var idx = fmtEnd + 1
+
+        let terminatorLen = (encodingByte == 1 || encodingByte == 2) ? 2 : 1
+        if terminatorLen == 2 {
+            while idx + 1 < payload.endIndex {
+                if payload[idx] == 0 && payload[idx + 1] == 0 {
+                    idx += 2
+                    break
+                }
+                idx += 2
+            }
+        } else {
+            while idx < payload.endIndex && payload[idx] != 0 {
+                idx += 1
+            }
+            if idx < payload.endIndex { idx += 1 }
+        }
+
+        guard idx < payload.endIndex else { return }
+        let relativeStart = idx - payload.startIndex
+        let fileStart = Int64(payloadOffset + relativeStart)
+        let fileEnd = Int64(payloadOffset + payload.count)
+        let shouldReplace = meta.coverArtData == nil || (!hasFrontCover && pictureType == 3)
+        if shouldReplace {
+            meta.coverArtRange = fileStart..<fileEnd
+            meta.coverArtMimeType = mimeType
+            meta.coverArtData = Data(payload[idx..<payload.endIndex])
+            if pictureType == 3 { hasFrontCover = true }
+        }
+    }
+
+    private static func parseID3APIC(
+        _ payload: Data.SubSequence,
+        payloadOffset: Int,
+        hasFrontCover: inout Bool,
+        into meta: inout AudioTagMetadata
+    ) {
         guard payload.count >= 4 else { return }
         let encodingByte = payload[payload.startIndex]
         var idx = payload.startIndex + 1
@@ -516,6 +721,7 @@ public struct HeaderOnlyTagReader: Sendable {
 
         // Picture type (1 byte)
         guard idx < payload.endIndex else { return }
+        let pictureType = payload[idx]
         idx += 1
 
         // Null-terminated description
@@ -539,10 +745,12 @@ public struct HeaderOnlyTagReader: Sendable {
         let relativeStart = idx - payload.startIndex
         let fileStart = Int64(payloadOffset + relativeStart)
         let fileEnd = Int64(payloadOffset + payload.count)
-        if meta.coverArtRange == nil {
+        let shouldReplace = meta.coverArtData == nil || (!hasFrontCover && pictureType == 3)
+        if shouldReplace {
             meta.coverArtRange = fileStart..<fileEnd
             meta.coverArtMimeType = mimeType
             meta.coverArtData = Data(payload[idx..<payload.endIndex])
+            if pictureType == 3 { hasFrontCover = true }
         }
     }
 

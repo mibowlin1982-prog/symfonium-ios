@@ -45,6 +45,8 @@ public struct RootTabView: View {
 
     @State private var selectedTab: RootTab = .home
     @State private var homePath = NavigationPath()
+    @State private var pendingAlbumNavigation: AlbumSummary?
+    @State private var pendingArtistNavigation: ArtistSummary?
 
     @State private var isNowPlayingPresented = false
     @State private var isSettingsPresented = false
@@ -94,6 +96,12 @@ public struct RootTabView: View {
                 },
                 onToggleFavorite: { track in
                     Task { _ = await env.toggleFavorite(for: track) }
+                },
+                onSelectAlbum: { track in
+                    navigateToAlbum(for: track)
+                },
+                onSelectArtist: { track in
+                    navigateToArtist(for: track)
                 },
                 onTapCast: {
                     isNowPlayingPresented = false
@@ -163,14 +171,16 @@ public struct RootTabView: View {
             AlbumsTabView(
                 onOpenSettings: openSettings,
                 onOpenSearch: openSearch,
-                onOpenCast: openCast
+                onOpenCast: openCast,
+                externalAlbum: $pendingAlbumNavigation
             )
 
         case .artists:
             ArtistsTabView(
                 onOpenSettings: openSettings,
                 onOpenSearch: openSearch,
-                onOpenCast: openCast
+                onOpenCast: openCast,
+                externalArtist: $pendingArtistNavigation
             )
 
         case .songs:
@@ -277,6 +287,26 @@ public struct RootTabView: View {
 
     private func openCast() {
         isCastPresented = true
+    }
+
+    private func navigateToAlbum(for track: Track) {
+        isNowPlayingPresented = false
+        Task {
+            guard let album = await env.albumSummary(for: track) else { return }
+            try? await Task.sleep(for: .milliseconds(220))
+            pendingAlbumNavigation = album
+            selectedTab = .albums
+        }
+    }
+
+    private func navigateToArtist(for track: Track) {
+        isNowPlayingPresented = false
+        Task {
+            guard let artist = await env.artistSummary(for: track) else { return }
+            try? await Task.sleep(for: .milliseconds(220))
+            pendingArtistNavigation = artist
+            selectedTab = .artists
+        }
     }
 
     // MARK: - Sendable Artwork Lookup

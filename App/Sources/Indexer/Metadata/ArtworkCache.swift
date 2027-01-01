@@ -103,9 +103,19 @@ public actor ArtworkCache {
     public nonisolated static func isCompleteImageData(_ data: Data) -> Bool {
         guard data.count >= 4 else { return false }
         let bytes = Array(data.prefix(12))
+
+        // Trim trailing null padding bytes (common at the end of ID3v2 APIC/PIC frames).
+        var effectiveEnd = data.endIndex
+        let minScan = max(data.startIndex, data.endIndex - 4096)
+        while effectiveEnd > minScan && data[data.index(before: effectiveEnd)] == 0x00 {
+            effectiveEnd = data.index(before: effectiveEnd)
+        }
+        let trimmed = data[data.startIndex..<effectiveEnd]
+        guard trimmed.count >= 4 else { return false }
+
         // JPEG: SOI (FF D8) ... EOI (FF D9) near the end
         if bytes[0] == 0xFF && bytes[1] == 0xD8 {
-            let tail = Array(data.suffix(64))
+            let tail = Array(trimmed.suffix(64))
             guard tail.count >= 2 else { return false }
             for i in 0..<(tail.count - 1) {
                 if tail[i] == 0xFF && tail[i + 1] == 0xD9 {
@@ -117,7 +127,7 @@ public actor ArtworkCache {
         // PNG: 8-byte signature ... IEND chunk near the end
         let pngSig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
         if bytes.count >= 8 && Array(bytes.prefix(8)) == pngSig {
-            let tail = data.suffix(32)
+            let tail = trimmed.suffix(32)
             return tail.range(of: Data("IEND".utf8)) != nil
         }
         // WebP / other valid container: let ImageIO verify

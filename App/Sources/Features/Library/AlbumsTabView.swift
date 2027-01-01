@@ -10,7 +10,9 @@ public struct AlbumsTabView: View {
     public var onOpenSettings: (() -> Void)?
     public var onOpenSearch: (() -> Void)?
     public var onOpenCast: (() -> Void)?
+    public var externalAlbum: Binding<AlbumSummary?>?
 
+    @State private var path = NavigationPath()
     @State private var albums: [AlbumSummary] = []
     @State private var genres: [String] = []
     @State private var sortOption: AlbumSortOption = .addedDate
@@ -28,11 +30,13 @@ public struct AlbumsTabView: View {
     public init(
         onOpenSettings: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
-        onOpenCast: (() -> Void)? = nil
+        onOpenCast: (() -> Void)? = nil,
+        externalAlbum: Binding<AlbumSummary?>? = nil
     ) {
         self.onOpenSettings = onOpenSettings
         self.onOpenSearch = onOpenSearch
         self.onOpenCast = onOpenCast
+        self.externalAlbum = externalAlbum
     }
 
     private var hasActiveFilter: Bool {
@@ -50,7 +54,7 @@ public struct AlbumsTabView: View {
     ]
 
     public var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
                     TopActionBar(
@@ -122,8 +126,20 @@ public struct AlbumsTabView: View {
             }
             .task(id: queryTaskKey) {
                 await loadAlbums()
+                consumeExternalAlbum()
+            }
+            .onChange(of: externalAlbum?.wrappedValue) { _, _ in
+                consumeExternalAlbum()
             }
         }
+    }
+
+    private func consumeExternalAlbum() {
+        guard let album = externalAlbum?.wrappedValue else { return }
+        externalAlbum?.wrappedValue = nil
+        var nextPath = NavigationPath()
+        nextPath.append(album)
+        path = nextPath
     }
 
     // MARK: - Sort & Tools Row

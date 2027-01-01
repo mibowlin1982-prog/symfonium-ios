@@ -370,6 +370,96 @@ final class ScannerAndSmartPlaylistTests: XCTestCase {
         let sawCover = await sidecarRecorder.sawSidecarNamed("cover.jpg")
         XCTAssertTrue(sawCover, "Scanner should pass folder sidecar artwork entries to tag reader")
     }
+
+    func testRebuildAlbumsMergesCompilationsWithoutCollidingDistinctAlbums() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let server = ServerProfile(
+            name: "Synology",
+            protocolType: .webdav,
+            primaryHost: "192.168.1.50",
+            port: 5006,
+            useTLS: true,
+            basePath: "/music"
+        )
+
+        let tracks = [
+            // Compilation in same folder (no albumArtist)
+            Track(
+                serverID: server.id,
+                title: "負けないで",
+                artistName: "ZARD",
+                albumArtistName: nil,
+                albumTitle: "年終日劇",
+                filePath: "/music/年終日劇/01 ZARD.m4a",
+                audioFormat: "AAC"
+            ),
+            Track(
+                serverID: server.id,
+                title: "世界が終るまでは…",
+                artistName: "WANDS",
+                albumArtistName: nil,
+                albumTitle: "年終日劇",
+                filePath: "/music/年終日劇/02 WANDS.m4a",
+                audioFormat: "AAC"
+            ),
+            // Multi-disc compilation subfolders with per-track albumArtist
+            Track(
+                serverID: server.id,
+                title: "True Love",
+                artistName: "藤井フミヤ",
+                albumArtistName: "藤井フミヤ",
+                albumTitle: "年終日劇",
+                filePath: "/music/年終日劇/CD2/03 True Love.m4a",
+                audioFormat: "AAC"
+            ),
+            // Two unrelated artists with identical album title in separate folders
+            Track(
+                serverID: server.id,
+                title: "Bohemian Rhapsody",
+                artistName: "Queen",
+                albumArtistName: "Queen",
+                albumTitle: "Greatest Hits",
+                filePath: "/music/Queen/Greatest Hits/01.mp3",
+                audioFormat: "MP3"
+            ),
+            Track(
+                serverID: server.id,
+                title: "Dancing Queen",
+                artistName: "ABBA",
+                albumArtistName: "ABBA",
+                albumTitle: "Greatest Hits",
+                filePath: "/music/ABBA/Greatest Hits/01.mp3",
+                audioFormat: "MP3"
+            )
+        ]
+
+        try await db.dbWriter.write { database in
+            try server.insert(database)
+            for track in tracks {
+                try track.insert(database)
+            }
+            try IncrementalLibraryScanner.rebuildAlbumsAndArtists(in: database)
+        }
+
+        try await db.dbWriter.read { database in
+            let albums = try Album.fetchAll(database)
+            let compAlbums = albums.filter { $0.title == "年終日劇" }
+            XCTAssertEqual(compAlbums.count, 1, "Compilation tracks sharing album title/folder should merge into one album")
+            XCTAssertEqual(compAlbums.first?.trackCount, 3)
+            XCTAssertEqual(compAlbums.first?.albumArtist, "合輯")
+            XCTAssertNil(compAlbums.first?.artistID)
+
+            let greatestHits = albums.filter { $0.title == "Greatest Hits" }
+            XCTAssertEqual(greatestHits.count, 2, "Distinct artists in separate folders must keep separate Greatest Hits albums")
+
+            // Individual track artist links must stay intact so artist pages still show their songs/compilations
+            let zard = try Artist.filter(Column("name") == "ZARD").fetchOne(database)
+            XCTAssertNotNil(zard)
+            let zardTrack = try Track.filter(Column("title") == "負けないで").fetchOne(database)
+            XCTAssertEqual(zardTrack?.artistID, zard?.id)
+            XCTAssertEqual(zardTrack?.albumID, compAlbums.first?.id)
+        }
+    }
 }
 
 private actor BatchCounter {

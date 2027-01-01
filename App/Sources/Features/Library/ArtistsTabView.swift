@@ -26,7 +26,9 @@ public struct ArtistsTabView: View {
     public var onOpenSettings: (() -> Void)?
     public var onOpenSearch: (() -> Void)?
     public var onOpenCast: (() -> Void)?
+    public var externalArtist: Binding<ArtistSummary?>?
 
+    @State private var path = NavigationPath()
     @State private var artists: [ArtistSummary] = []
     @State private var sortOption: ArtistSortOption = .name
     @State private var sortAscending: Bool = true
@@ -40,11 +42,13 @@ public struct ArtistsTabView: View {
     public init(
         onOpenSettings: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
-        onOpenCast: (() -> Void)? = nil
+        onOpenCast: (() -> Void)? = nil,
+        externalArtist: Binding<ArtistSummary?>? = nil
     ) {
         self.onOpenSettings = onOpenSettings
         self.onOpenSearch = onOpenSearch
         self.onOpenCast = onOpenCast
+        self.externalArtist = externalArtist
     }
 
     private var displayedArtists: [ArtistSummary] {
@@ -85,7 +89,7 @@ public struct ArtistsTabView: View {
     ]
 
     public var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 TopActionBar(
                     title: "演出者",
@@ -122,8 +126,20 @@ public struct ArtistsTabView: View {
             }
             .task(id: "\(env.libraryVersion)|\(albumArtistsOnly)") {
                 await loadArtists()
+                consumeExternalArtist()
+            }
+            .onChange(of: externalArtist?.wrappedValue) { _, _ in
+                consumeExternalArtist()
             }
         }
+    }
+
+    private func consumeExternalArtist() {
+        guard let artist = externalArtist?.wrappedValue else { return }
+        externalArtist?.wrappedValue = nil
+        var nextPath = NavigationPath()
+        nextPath.append(artist)
+        path = nextPath
     }
 
     private var sortAndToolsRow: some View {

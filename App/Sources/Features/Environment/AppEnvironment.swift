@@ -68,6 +68,8 @@ public final class AppEnvironment {
     private let currentArtworkSchemaVersion = 2
     private let metadataSchemaVersionKey = "com.olien.player.metadataSchemaVersion"
     private let currentMetadataSchemaVersion = 4
+    private let libraryGroupSchemaVersionKey = "com.olien.player.libraryGroupSchemaVersion"
+    private let currentLibraryGroupSchemaVersion = 1
     private var pendingScanServerIDs: Set<UUID> = []
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
     private var artworkBackfillTask: Task<Void, Never>?
@@ -178,6 +180,22 @@ public final class AppEnvironment {
                 AppLogger.shared.info("Metadata", "Scheduled v\(currentMetadataSchemaVersion) tag re-scan for affected tracks.")
             } catch {
                 AppLogger.shared.error("Metadata", "v\(currentMetadataSchemaVersion) migration failed: \(error.localizedDescription)")
+            }
+        }
+
+        // Local-only album/artist rebuild migration so compilation albums merge immediately
+        // without re-scanning tracks over the network.
+        let savedGroupVersion = UserDefaults.standard.integer(forKey: libraryGroupSchemaVersionKey)
+        if savedGroupVersion < currentLibraryGroupSchemaVersion {
+            do {
+                try await database.dbWriter.write { db in
+                    try IncrementalLibraryScanner.rebuildAlbumsAndArtists(in: db)
+                }
+                UserDefaults.standard.set(currentLibraryGroupSchemaVersion, forKey: libraryGroupSchemaVersionKey)
+                libraryVersion &+= 1
+                AppLogger.shared.info("Indexer", "Rebuilt albums & artists locally for v\(currentLibraryGroupSchemaVersion) compilation merging.")
+            } catch {
+                AppLogger.shared.error("Indexer", "v\(currentLibraryGroupSchemaVersion) album rebuild failed: \(error.localizedDescription)")
             }
         }
     }
@@ -485,7 +503,8 @@ public final class AppEnvironment {
 
     // MARK: - Artwork
 
-    /// Returns a cached local thumbnail file URL for `track` if available (or resolves from sidecar artwork).
+    /// Returns a cached local thumbnail file URL for `track` if available; otherwise extracts
+    /// embedded cover art (`APIC`/`PIC`/`covr`/`PICTURE`) or falls back to folder sidecar artwork.
     public func artworkURL(for track: Track, size: ArtworkSize = .grid300) async -> URL? {
         let hash = effectiveArtworkHash(for: track)
         if let cached = await artworkCache.cachedArtworkURL(albumHash: hash, size: size) {
@@ -500,12 +519,45 @@ public final class AppEnvironment {
         guard let provider = await makeProvider(for: track.serverID) else {
             return nil
         }
+
+        // Priority 1: Extract embedded cover art directly from the audio file header (handles MP3/M4A/FLAC).
+        var embeddedData: Data?
+        let tagReader = HeaderOnlyTagReader()
+        if let tags = try? await tagReader.readTags(
+            path: track.filePath,
+            fileSize: track.fileSize > 0 ? track.fileSize : nil,
+            provider: provider
+        ) {
+            if let data = tags.coverArtData, !data.isEmpty, ArtworkCache.isCompleteImageData(data) {
+                embeddedData = data
+            } else if let range = tags.coverArtRange {
+                let length = Int(min(Int64(8 * 1024 * 1024), max(0, range.upperBound - range.lowerBound)))
+                if length > 0,
+                   let fetched = try? await provider.readRange(
+                       path: track.filePath,
+                       offset: range.lowerBound,
+                       length: length
+                   ),
+                   ArtworkCache.isCompleteImageData(fetched) {
+                    embeddedData = fetched
+                }
+            }
+        }
+
+        if let embeddedData,
+           let urls = try? await artworkCache.storeArtwork(embeddedData, albumHash: hash) {
+            ArtworkRefreshCenter.shared.notifyCached(hash: hash)
+            return size == .grid300 ? urls.gridURL : urls.nowPlayingURL
+        }
+
+        // Priority 2: Folder sidecar artwork (cover.jpg, folder.jpg, front.jpg, cover.png).
         let parentDir = RemotePathUtilities.normalizePath((track.filePath as NSString).deletingLastPathComponent)
         let entries = (try? await provider.listDirectory(path: parentDir)) ?? []
         let resolution = try? await artworkCache.resolveArtwork(
             albumHash: hash,
             albumTitle: track.albumTitle,
             artistName: track.artistName,
+            embeddedArtData: nil,
             directoryEntries: entries,
             provider: provider
         )
@@ -714,21 +766,27 @@ public final class AppEnvironment {
     }
 }
 
-/// Tracks album hashes already attempted during a single scan pass to avoid fetching the same
-/// embedded or sidecar artwork multiple times for multi-track albums.
+/// Tracks album hashes already completed or retried during a single scan pass so a missing
+/// cover on track 1 doesn't permanently block later tracks in the same album from supplying art.
 private actor ScanArtworkAttemptTracker {
-    private var attemptedHashes: Set<String> = []
+    private var completedHashes: Set<String> = []
+    private var attemptCounts: [String: Int] = [:]
+    private let maxAttemptsPerHash = 3
 
     func shouldAttempt(hash: String) -> Bool {
-        if attemptedHashes.contains(hash) {
+        if completedHashes.contains(hash) {
             return false
         }
-        attemptedHashes.insert(hash)
+        let count = attemptCounts[hash, default: 0]
+        guard count < maxAttemptsPerHash else {
+            return false
+        }
+        attemptCounts[hash] = count + 1
         return true
     }
 
     func markCompleted(hash: String) {
-        attemptedHashes.insert(hash)
+        completedHashes.insert(hash)
     }
 }
 
@@ -816,6 +874,7 @@ private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
                 }
                 if let artworkData, !artworkData.isEmpty {
                     if (try? await artworkCache.storeArtwork(artworkData, albumHash: artHash)) != nil {
+                        await tracker.markCompleted(hash: artHash)
                         onArtworkCached?(artHash)
                     }
                 }
