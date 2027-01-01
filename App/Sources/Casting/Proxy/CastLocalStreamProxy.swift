@@ -806,8 +806,9 @@ public actor CastLocalStreamProxy {
         }
         connection.start(queue: networkQueue)
 
-        let task = Task { [weak self] in
-            await self?.processConnection(connection, key: key)
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.processConnection(connection, key: key)
         }
         activeTasks[key] = task
     }
