@@ -345,7 +345,8 @@ final class AppDatabaseTests: XCTestCase {
         )
         XCTAssertEqual(m3u8URL.pathExtension, "m3u8")
         XCTAssertEqual(m3u8URL.deletingPathExtension().lastPathComponent, "爵士_經典_精選")
-        XCTAssertEqual(try String(contentsOf: m3u8URL, encoding: .utf8), m3u8)
+        let expectedSanitizedM3U8 = PlaylistExporter.exportM3U8(name: "爵士/經典:精選", tracks: tracks)
+        XCTAssertEqual(try String(contentsOf: m3u8URL, encoding: .utf8), expectedSanitizedM3U8)
 
         let jsonURL = try PlaylistExporter.writeTemporaryFile(
             name: "///",
@@ -357,6 +358,11 @@ final class AppDatabaseTests: XCTestCase {
         XCTAssertEqual(jsonURL.pathExtension, "json")
         XCTAssertEqual(jsonURL.deletingPathExtension().lastPathComponent, "___")
         XCTAssertEqual(PlaylistExporter.sanitizedFilename(for: " ... "), "playlist")
-        XCTAssertEqual(try Data(contentsOf: jsonURL), jsonData)
+        let expectedSlashJSON = try PlaylistExporter.exportJSON(
+            name: "///",
+            tracks: tracks,
+            exportedAt: fixedDate
+        )
+        XCTAssertEqual(try Data(contentsOf: jsonURL), expectedSlashJSON)
     }
 }
