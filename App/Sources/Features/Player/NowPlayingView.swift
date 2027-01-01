@@ -69,6 +69,7 @@ public struct NowPlayingView: View {
     @State private var isShowingEQSheet = false
     @State private var isShowingSleepTimerSheet = false
     @State private var isShowingPlaylistSheet = false
+    @State private var isShowingQueuePlaylistSheet = false
 
     @State private var artworkDragOffset: CGFloat = 0
     @State private var isScrubbing = false
@@ -252,8 +253,22 @@ public struct NowPlayingView: View {
             if let track = engine.currentTrack {
                 PlaylistPickerSheet(
                     track: track,
-                    queueTracks: engine.queue.items.map(\.track),
+                    queueTracks: [],
                     artworkURLProvider: artworkURLProvider
+                )
+            }
+        }
+        .sheet(isPresented: $isShowingQueuePlaylistSheet) {
+            let queueTracks = engine.queue.items.map(\.track)
+            if !queueTracks.isEmpty {
+                BatchAddToPlaylistSheet(
+                    target: PlaylistBatchTarget(
+                        title: "目前播放佇列",
+                        subtitle: "\(queueTracks.count) 首歌曲",
+                        tracks: queueTracks,
+                        suggestedPlaylistName: nil,
+                        artworkHash: engine.currentTrack?.artworkHash
+                    )
                 )
             }
         }
@@ -363,7 +378,7 @@ public struct NowPlayingView: View {
                 Button {
                     isShowingPlaylistSheet = true
                 } label: {
-                    Label("加入播放清單／匯出", systemImage: "text.badge.plus")
+                    Label("加入播放清單（此曲目）", systemImage: "text.badge.plus")
                 }
                 if let onToggleOfflineCache {
                     Button {
@@ -383,6 +398,13 @@ public struct NowPlayingView: View {
                 isShowingQueueSheet = true
             } label: {
                 Label("檢視播放佇列", systemImage: "list.bullet")
+            }
+            if engine.queue.count > 1 {
+                Button {
+                    isShowingQueuePlaylistSheet = true
+                } label: {
+                    Label("將佇列存為播放清單（\(engine.queue.count) 首）", systemImage: "square.stack.3d.up")
+                }
             }
             Button {
                 isShowingLyricsSheet = true

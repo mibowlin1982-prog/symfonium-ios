@@ -267,15 +267,22 @@ public struct PlaylistPickerSheet: View {
                     Text(queueTracks.isEmpty ? "建立並加入此曲目" : "建立並加入目前曲目")
                         .font(.system(size: 14, weight: .bold))
                 }
-                .foregroundStyle(Color.black)
+                .foregroundStyle(canCreateNamedPlaylist ? Color.black : PlaylistSheetTheme.textSecondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
                 .background(
                     canCreateNamedPlaylist
                         ? PlaylistSheetTheme.accent
-                        : PlaylistSheetTheme.accent.opacity(0.42)
+                        : PlaylistSheetTheme.elevated
                 )
                 .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            canCreateNamedPlaylist ? Color.clear : PlaylistSheetTheme.border,
+                            lineWidth: 1
+                        )
+                )
             }
             .buttonStyle(.plain)
             .disabled(!canCreateNamedPlaylist || isMutating)
