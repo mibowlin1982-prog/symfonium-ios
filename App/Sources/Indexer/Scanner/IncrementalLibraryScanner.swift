@@ -539,11 +539,9 @@ public actor IncrementalLibraryScanner {
         }
 
         var existingAlbumByGroupKey: [String: Album] = [:]
-        var existingAlbumByTitleKey: [String: [Album]] = [:]
         for album in existingAlbums {
             let key = albumGroupKey(title: album.title, albumArtist: album.albumArtist)
             existingAlbumByGroupKey[key] = album
-            existingAlbumByTitleKey[normalizeGroupKey(album.title), default: []].append(album)
         }
 
         struct PreparedTrack {
@@ -615,33 +613,49 @@ public actor IncrementalLibraryScanner {
             indicesByTitle[prepared[idx].titleKey, default: []].append(idx)
         }
 
-        for indices in indicesByTitle.values where indices.count > 1 {
-            // 1. Same canonical folder (handles compilation folders and CD1/CD2 subfolders).
-            var firstByFolder: [String: Int] = [:]
-            // 2. Same normalized effective artist (handles multi-folder identical albums by same artist).
+        for (titleKey, indices) in indicesByTitle where indices.count > 1 {
+            let isSelfTitledOrGeneric = isGenericOrSelfTitledAlbumTitle(titleKey)
+
+            // 1. Same normalized effective artist (handles multi-folder identical albums by same artist).
             var firstByArtist: [String: Int] = [:]
+            // 2. Same canonical folder (handles compilation folders and CD1/CD2 subfolders),
+            //    NEVER merging generic/self-titled albums (e.g. "同名專輯") across different artists,
+            //    and never merging tracks that explicitly declare different non-compilation albumArtists.
+            var firstByFolder: [String: Int] = [:]
             // 3. Explicit compilation album artist ("Various Artists", "合輯", etc.).
             var firstCompilationIndex: Int?
 
             for idx in indices {
                 let item = prepared[idx]
-                if !item.canonicalFolder.isEmpty {
-                    if let other = firstByFolder[item.canonicalFolder] {
-                        union(other, idx)
-                    } else {
-                        firstByFolder[item.canonicalFolder] = idx
-                    }
-                }
                 if let other = firstByArtist[item.artistKey] {
                     union(other, idx)
                 } else {
                     firstByArtist[item.artistKey] = idx
                 }
+
                 if item.isCompilationArtist {
                     if let other = firstCompilationIndex {
                         union(other, idx)
                     } else {
                         firstCompilationIndex = idx
+                    }
+                } else if !isSelfTitledOrGeneric, !item.canonicalFolder.isEmpty {
+                    if let other = firstByFolder[item.canonicalFolder] {
+                        let otherItem = prepared[other]
+                        let hasConflictingExplicitAlbumArtists: Bool = {
+                            guard let a = otherItem.explicitAlbumArtist,
+                                  let b = item.explicitAlbumArtist,
+                                  !otherItem.isCompilationArtist,
+                                  !item.isCompilationArtist else {
+                                return false
+                            }
+                            return normalizeGroupKey(a) != normalizeGroupKey(b)
+                        }()
+                        if !hasConflictingExplicitAlbumArtists {
+                            union(other, idx)
+                        }
+                    } else {
+                        firstByFolder[item.canonicalFolder] = idx
                     }
                 }
             }
@@ -685,6 +699,7 @@ public actor IncrementalLibraryScanner {
 
         var artistAggs: [String: ArtistAgg] = [:]
         var albumAggs: [UUID: AlbumAgg] = [:]
+        var claimedAlbumIDs: Set<UUID> = []
         var trackLinks: [(trackID: String, albumID: UUID, artistID: UUID, artworkHash: String)] = []
 
         for memberIndices in clusters.values {
@@ -720,32 +735,51 @@ public actor IncrementalLibraryScanner {
                 albumArtistID = id
             }
 
-            // Preserve an existing Album ID when available so navigation/state remains stable.
+            // Preserve an existing Album ID ONLY when the (title, artist) group key matches and
+            // has not already been claimed by another cluster (prevents distinct artists' "同名專輯"
+            // from collapsing into a single UUID).
             let exactGroupKey = albumGroupKey(title: first.albumDisplay, albumArtist: resolvedAlbumArtist)
-            let existingAlbum = existingAlbumByGroupKey[exactGroupKey]
-                ?? members.lazy.compactMap { existingAlbumByGroupKey[albumGroupKey(title: $0.albumDisplay, albumArtist: $0.artistDisplay)] }.first
-                ?? (existingAlbumByTitleKey[first.titleKey]?.count == 1 ? existingAlbumByTitleKey[first.titleKey]?.first : nil)
+            let candidateExisting: Album? = {
+                if let exact = existingAlbumByGroupKey[exactGroupKey], !claimedAlbumIDs.contains(exact.id) {
+                    return exact
+                }
+                for member in members {
+                    let memberKey = albumGroupKey(title: member.albumDisplay, albumArtist: member.artistDisplay)
+                    if let match = existingAlbumByGroupKey[memberKey], !claimedAlbumIDs.contains(match.id) {
+                        return match
+                    }
+                }
+                return nil
+            }()
 
-            let albumID = existingAlbum?.id ?? UUID()
+            let albumID = candidateExisting?.id ?? UUID()
+            claimedAlbumIDs.insert(albumID)
 
-            // Prefer an artwork hash that already exists on disk in Caches/Artwork.
-            let candidateHashes = members.map(\.artHash)
-            let preferredArtHash = candidateHashes.first(where: { hasCachedArtworkFile($0) })
-                ?? (hasCachedArtworkFile(existingAlbum?.artworkHash) ? existingAlbum?.artworkHash : nil)
-                ?? candidateHashes.first
-                ?? existingAlbum?.artworkHash
+            // Prefer canonical artist+album hash for standalone albums so any previously collided
+            // self-titled tracks immediately decouple to their own cover art hash.
+            let canonicalHash = ArtworkCache.albumHash(albumTitle: first.albumDisplay, albumArtist: resolvedAlbumArtist)
+            let preferredArtHash: String?
+            if isMergedCompilation {
+                let candidateHashes = members.map(\.artHash)
+                preferredArtHash = candidateHashes.first(where: { hasCachedArtworkFile($0) })
+                    ?? (hasCachedArtworkFile(candidateExisting?.artworkHash) ? candidateExisting?.artworkHash : nil)
+                    ?? candidateHashes.first
+                    ?? canonicalHash
+            } else {
+                preferredArtHash = canonicalHash
+            }
 
             var albumAgg = AlbumAgg(
                 id: albumID,
                 title: first.albumDisplay,
                 albumArtist: resolvedAlbumArtist,
                 artistID: albumArtistID,
-                year: existingAlbum?.year,
-                genre: existingAlbum?.genre,
+                year: candidateExisting?.year,
+                genre: candidateExisting?.genre,
                 trackCount: 0,
                 totalDuration: 0,
                 artworkHash: preferredArtHash,
-                addedAt: existingAlbum?.addedAt ?? first.track.addedAt
+                addedAt: candidateExisting?.addedAt ?? first.track.addedAt
             )
 
             for item in members {
@@ -860,6 +894,17 @@ public actor IncrementalLibraryScanner {
             return true
         default:
             return false
+        }
+    }
+
+    private static func isGenericOrSelfTitledAlbumTitle(_ titleKey: String) -> Bool {
+        switch titleKey {
+        case "同名專輯", "同名专辑", "首張同名專輯", "首张同名专辑", "首張同名創作專輯",
+             "同名ep", "self-titled", "greatest hits", "best", "best of",
+             "singles", "single", "ep", "collection", "unplugged", "live":
+            return true
+        default:
+            return titleKey.contains("同名專輯") || titleKey.contains("同名专辑")
         }
     }
 

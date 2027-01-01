@@ -326,6 +326,28 @@ final class MetadataAndLyricsTests: XCTestCase {
         XCTAssertTrue(ArtworkCache.isCompleteImageData(paddedJPEG))
     }
 
+    func testHeaderOnlyTagReaderMP4CovrPrefersFirstCompleteImage() {
+        let primaryCover = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9])
+        let secondaryPhoto = Data([0xFF, 0xD8, 0xFF, 0xE0, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0xD9])
+
+        func dataBox(_ img: Data) -> Data {
+            var payload = Data([0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x00]) // type=JPEG
+            payload.append(img)
+            return Self.makeMP4Box(typeBytes: Array("data".utf8), payload: payload)
+        }
+
+        let covrPayload = dataBox(primaryCover) + dataBox(secondaryPhoto)
+        let covrAtom = Self.makeMP4Box(typeBytes: Array("covr".utf8), payload: covrPayload)
+        let ilst = Self.makeMP4Box(typeBytes: Array("ilst".utf8), payload: covrAtom)
+        let meta = Self.makeMP4Box(typeBytes: Array("meta".utf8), payload: Data([0, 0, 0, 0]) + ilst)
+        let udta = Self.makeMP4Box(typeBytes: Array("udta".utf8), payload: meta)
+        let moov = Self.makeMP4Box(typeBytes: Array("moov".utf8), payload: udta)
+
+        let tags = HeaderOnlyTagReader.parseMP4(headerData: moov, tailData: nil, fileSize: Int64(moov.count), fallbackExtension: "m4a")
+        XCTAssertEqual(tags.coverArtData, primaryCover, "MP4 covr parser must pick the first complete image, not the trailing one")
+        XCTAssertEqual(tags.coverArtCandidateSizes, [primaryCover.count, secondaryPhoto.count])
+    }
+
     // MARK: - ArtworkCache Tests
 
     func testArtworkCacheSidecarNFCNFDMatchingAndPriority() async throws {

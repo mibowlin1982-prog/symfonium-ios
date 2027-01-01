@@ -24,6 +24,7 @@ public struct AudioTagMetadata: Sendable, Equatable {
     public var coverArtRange: Range<Int64>?
     public var coverArtData: Data?
     public var coverArtMimeType: String?
+    public var coverArtCandidateSizes: [Int]
 
     public init(
         title: String? = nil,
@@ -45,7 +46,8 @@ public struct AudioTagMetadata: Sendable, Equatable {
         embeddedLyrics: String? = nil,
         coverArtRange: Range<Int64>? = nil,
         coverArtData: Data? = nil,
-        coverArtMimeType: String? = nil
+        coverArtMimeType: String? = nil,
+        coverArtCandidateSizes: [Int] = []
     ) {
         self.title = title
         self.artist = artist
@@ -67,6 +69,7 @@ public struct AudioTagMetadata: Sendable, Equatable {
         self.coverArtRange = coverArtRange
         self.coverArtData = coverArtData
         self.coverArtMimeType = coverArtMimeType
+        self.coverArtCandidateSizes = coverArtCandidateSizes
     }
 }
 
@@ -1009,15 +1012,32 @@ public struct HeaderOnlyTagReader: Sendable {
         iterateChildAtoms(in: ilst) { type, payload in
             var dataValue: Data.SubSequence?
             var freeformName: String?
-            var isCompleteAtom = true
+            var coverCandidates: [(data: Data, complete: Bool)] = []
 
             iterateChildAtomsWithCompleteness(in: payload) { childType, childPayload, complete in
                 if childType == "data", childPayload.count > 8 {
-                    dataValue = childPayload.dropFirst(8)
-                    isCompleteAtom = complete
+                    let sliced = childPayload.dropFirst(8)
+                    if type == "covr" {
+                        coverCandidates.append((Data(sliced), complete))
+                    } else if dataValue == nil {
+                        dataValue = sliced
+                    }
                 } else if childType == "name", childPayload.count > 4 {
                     freeformName = String(data: Data(childPayload.dropFirst(4)), encoding: .utf8)
                 }
+            }
+
+            if type == "covr" {
+                if !coverCandidates.isEmpty {
+                    meta.coverArtCandidateSizes.append(contentsOf: coverCandidates.map { $0.data.count })
+                    // Apple MP4 spec: prefer the FIRST complete `data` atom (primary album cover),
+                    // never blindly overwriting it with trailing artist/promo photos.
+                    if meta.coverArtData == nil,
+                       let firstComplete = coverCandidates.first(where: { $0.complete && !$0.data.isEmpty }) {
+                        meta.coverArtData = firstComplete.data
+                    }
+                }
+                return
             }
 
             guard let valueBytes = dataValue else { return }
@@ -1042,11 +1062,6 @@ public struct HeaderOnlyTagReader: Sendable {
                 if valueBytes.count >= 4 {
                     let disc = Int(readUInt16BE(valueBytes, at: valueBytes.startIndex + 2))
                     if disc > 0 { meta.discNumber = meta.discNumber ?? disc }
-                }
-            case "covr":
-                // Only keep embedded cover art when the `covr` atom is completely present (never truncated!).
-                if meta.coverArtData == nil, isCompleteAtom {
-                    meta.coverArtData = Data(valueBytes)
                 }
             case "----":
                 if let freeformName, let text {

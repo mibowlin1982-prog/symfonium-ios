@@ -460,6 +460,63 @@ final class ScannerAndSmartPlaylistTests: XCTestCase {
             XCTAssertEqual(zardTrack?.albumID, compAlbums.first?.id)
         }
     }
+
+    func testSelfTitledAlbumsStaySeparateAcrossIncrementalBatches() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let server = ServerProfile(
+            name: "Synology",
+            protocolType: .webdav,
+            primaryHost: "192.168.1.50",
+            port: 5006,
+            useTLS: true,
+            basePath: "/music"
+        )
+
+        // Batch 1: only Coco Lee's 同名專輯 exists
+        try await db.dbWriter.write { database in
+            try server.insert(database)
+            try Track(
+                serverID: server.id,
+                title: "愛我久一點",
+                artistName: "李玟",
+                albumArtistName: "李玟",
+                albumTitle: "同名專輯",
+                filePath: "/music/李玟/同名專輯/01 愛我久一點.m4a",
+                audioFormat: "AAC"
+            ).insert(database)
+            try IncrementalLibraryScanner.rebuildAlbumsAndArtists(in: database)
+        }
+
+        // Batch 2: A-Lin & Elva Hsiao's 同名專輯 arrive (including nil albumArtist and even same folder)
+        try await db.dbWriter.write { database in
+            try Track(
+                serverID: server.id,
+                title: "未單身",
+                artistName: "A-Lin",
+                albumArtistName: nil,
+                albumTitle: "同名專輯",
+                filePath: "/music/A-Lin/同名專輯/01 未單身.m4a",
+                audioFormat: "AAC"
+            ).insert(database)
+            try Track(
+                serverID: server.id,
+                title: "沒有人",
+                artistName: "蕭亞軒",
+                albumArtistName: "蕭亞軒",
+                albumTitle: "同名專輯",
+                filePath: "/music/李玟/同名專輯/02 沒有人.m4a",
+                audioFormat: "AAC"
+            ).insert(database)
+            try IncrementalLibraryScanner.rebuildAlbumsAndArtists(in: database)
+        }
+
+        try await db.dbWriter.read { database in
+            let selfTitled = try Album.filter(Column("title") == "同名專輯").fetchAll(database)
+            XCTAssertEqual(selfTitled.count, 3, "Self-titled albums by different artists must stay separate")
+            XCTAssertEqual(Set(selfTitled.map(\.albumArtist)), Set(["李玟", "A-Lin", "蕭亞軒"]))
+            XCTAssertEqual(Set(selfTitled.compactMap(\.artworkHash)).count, 3, "Each artist's self-titled album must keep its own artwork hash")
+        }
+    }
 }
 
 private actor BatchCounter {

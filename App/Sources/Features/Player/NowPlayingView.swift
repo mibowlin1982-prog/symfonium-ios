@@ -290,7 +290,7 @@ public struct NowPlayingView: View {
                 Button {
                     onTapCast()
                 } label: {
-                    GoogleCastIcon(isActive: engine.isCastActive, size: 17)
+                    GoogleCastIcon(isActive: engine.isCastActive, size: 20)
                         .foregroundStyle(
                             engine.isCastActive
                                 ? warmPalette.accent.swiftUIColor
@@ -658,7 +658,7 @@ public struct NowPlayingView: View {
                 // Subtle audio quality / cast pill
                 HStack(spacing: 5) {
                     if engine.isCastActive, let castDeviceName, !castDeviceName.isEmpty {
-                        GoogleCastIcon(isActive: true, size: 12, lineWidth: 1.4)
+                        GoogleCastIcon(isActive: true, size: 14, lineWidth: 1.35)
                         Text("投放至 \(castDeviceName)")
                     } else {
                         Text(qualityPillText(for: track))

@@ -1,14 +1,18 @@
 import Casting
 import SwiftUI
 
-/// Crisp vector Google Cast icon matching the standard rounded-screen + bottom-left broadcast arcs
-/// design. Switches to a filled screen accent style when `isActive` is `true`.
+/// Crisp vector Google Cast icon matching the standard wide rounded-screen (1.39:1) +
+/// bottom-left 3-wave broadcast arcs design. Switches to a filled screen accent style
+/// when `isActive` is `true`.
 public struct GoogleCastIcon: View {
+    public static let aspectRatio: CGFloat = 1.39
+
     public var isActive: Bool
+    /// Desired icon width in points; height scales automatically to `size / 1.39`.
     public var size: CGFloat
     public var lineWidth: CGFloat?
 
-    public init(isActive: Bool = false, size: CGFloat = 20, lineWidth: CGFloat? = nil) {
+    public init(isActive: Bool = false, size: CGFloat = 22, lineWidth: CGFloat? = nil) {
         self.isActive = isActive
         self.size = size
         self.lineWidth = lineWidth
@@ -16,26 +20,22 @@ public struct GoogleCastIcon: View {
 
     public var body: some View {
         Canvas { context, canvasSize in
-            let w = canvasSize.width
-            let h = canvasSize.height
-            let stroke = lineWidth ?? max(1.5, w * 0.088)
+            let stroke = lineWidth ?? max(1.5, canvasSize.height * 0.115)
             let half = stroke / 2.0
 
-            // Outer screen rectangle (22:18 visual ratio centered in square frame)
-            let rectH = min(h - stroke, w * 0.80)
-            let rectW = min(w - stroke, rectH / 0.80)
-            let left = (w - rectW) / 2.0
-            let top = (h - rectH) / 2.0
-            let right = left + rectW
-            let bottom = top + rectH
-            let corner = rectH * 0.14
+            let left = half
+            let top = half
+            let right = canvasSize.width - half
+            let bottom = canvasSize.height - half
+            let rectH = max(1, bottom - top)
+            let corner = rectH * 0.13
 
-            // Broadcast origin at bottom-left corner of the screen
+            // Broadcast origin at bottom-left corner of the screen frame
             let ox = left
             let oy = bottom
-            let r1 = rectH * 0.21
-            let r2 = rectH * 0.39
-            let r3 = rectH * 0.57
+            let r1 = rectH * 0.19
+            let r2 = rectH * 0.40
+            let r3 = rectH * 0.61
             let frameGapRadius = r3 + stroke * 1.15
 
             // If connected, softly fill the upper-right screen area
@@ -58,7 +58,6 @@ public struct GoogleCastIcon: View {
                 )
                 context.drawLayer { layer in
                     layer.fill(fillPath, with: .foreground)
-                    // Cut out broadcast corner cleanly
                     var cutout = Path()
                     cutout.addArc(
                         center: CGPoint(x: ox, y: oy),
@@ -74,7 +73,7 @@ public struct GoogleCastIcon: View {
                 }
             }
 
-            // Open screen frame (omitting bottom-left corner around broadcast arcs)
+            // Open rounded screen frame (bottom-left corner open for broadcast waves)
             var frame = Path()
             let leftStartY = max(top + corner, oy - frameGapRadius)
             let bottomStartX = min(right - corner, ox + frameGapRadius)
@@ -110,7 +109,7 @@ public struct GoogleCastIcon: View {
             for radius in [r1, r2, r3] {
                 var arc = Path()
                 arc.addArc(
-                    center: CGPoint(x: ox + half * 0.25, y: oy - half * 0.25),
+                    center: CGPoint(x: ox + half * 0.15, y: oy - half * 0.15),
                     radius: radius,
                     startAngle: .degrees(270),
                     endAngle: .degrees(0),
@@ -123,7 +122,7 @@ public struct GoogleCastIcon: View {
                 )
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: size, height: size / Self.aspectRatio)
         .accessibilityHidden(true)
     }
 }
@@ -204,7 +203,7 @@ public struct TopActionBar<Leading: View>: View {
                 Button {
                     onCast?()
                 } label: {
-                    GoogleCastIcon(isActive: effectiveCastConnected, size: 19)
+                    GoogleCastIcon(isActive: effectiveCastConnected, size: 22)
                         .foregroundStyle(
                             onCast == nil
                                 ? (effectiveCastConnected ? OlienPalette.primaryAccent : Color.primary).opacity(0.45)

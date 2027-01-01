@@ -73,7 +73,7 @@ public final class AppEnvironment {
     private let metadataSchemaVersionKey = "com.olien.player.metadataSchemaVersion"
     private let currentMetadataSchemaVersion = 4
     private let libraryGroupSchemaVersionKey = "com.olien.player.libraryGroupSchemaVersion"
-    private let currentLibraryGroupSchemaVersion = 1
+    private let currentLibraryGroupSchemaVersion = 2
     private var pendingScanServerIDs: Set<UUID> = []
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
     private var artworkBackfillTask: Task<Void, Never>?
@@ -621,7 +621,8 @@ public final class AppEnvironment {
                 if let imageData,
                    (try? await artworkCache.storeArtwork(imageData, albumHash: hash)) != nil {
                     ArtworkRefreshCenter.shared.notifyCached(hash: hash)
-                    AppLogger.shared.info("Artwork", "Manually refreshed album cover (disc=\(track.discNumber ?? 1), track=\(track.trackNumber ?? 0), bytes=\(imageData.count))")
+                    let sizesStr = tags.coverArtCandidateSizes.map(String.init).joined(separator: ",")
+                    AppLogger.shared.info("Artwork", "Manually refreshed album cover (album='\(album.title)', disc=\(track.discNumber ?? 1), track=\(track.trackNumber ?? 0), bytes=\(imageData.count), covrSizes=[\(sizesStr)])")
                     return true
                 }
             }
