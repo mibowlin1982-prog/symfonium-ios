@@ -171,14 +171,15 @@ public struct HeaderOnlyTagReader: Sendable {
         }
 
         // Default to ID3v2 / MPEG (MP3, etc.) with optional 128-byte ID3v1 tail read.
-        // If ID3v2 tag exceeds the initial 128 KB window (common with embedded APIC covers),
-        // expand once up to 4 MB so text tags after APIC and full artwork aren't truncated.
+        // Only expand when the initial 128 KB header read actually filled up AND the ID3v2 tag
+        // extends past it (common with embedded APIC covers > 128 KB).
         var mp3Header = headerData
         if mp3Header.count >= 10,
+           mp3Header.count >= initialLength,
            mp3Header[0] == 0x49, mp3Header[1] == 0x44, mp3Header[2] == 0x33 {
             let tagTotalEnd = 10 + Self.readSyncSafeInt(mp3Header, at: 6)
-            let desiredLength = min(tagTotalEnd + 8192, 4 * 1024 * 1024)
-            if desiredLength > mp3Header.count {
+            if tagTotalEnd > mp3Header.count {
+                let desiredLength = min(tagTotalEnd + 8192, 4 * 1024 * 1024)
                 let cappedLength: Int
                 if let resolvedSize, resolvedSize > 0 {
                     cappedLength = Int(min(Int64(desiredLength), resolvedSize))
