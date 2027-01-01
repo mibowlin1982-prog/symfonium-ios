@@ -171,14 +171,35 @@ public struct HeaderOnlyTagReader: Sendable {
         }
 
         // Default to ID3v2 / MPEG (MP3, etc.) with optional 128-byte ID3v1 tail read.
-        var tailData: Data?
-        if let resolvedSize, resolvedSize >= 128, resolvedSize > Int64(headerData.count) {
-            tailData = try? await provider.readRange(path: path, offset: resolvedSize - 128, length: 128)
-        } else if let resolvedSize, resolvedSize >= 128, headerData.count >= Int(resolvedSize) {
-            tailData = headerData.suffix(128)
+        // If ID3v2 tag exceeds the initial 128 KB window (common with embedded APIC covers),
+        // expand once up to 4 MB so text tags after APIC and full artwork aren't truncated.
+        var mp3Header = headerData
+        if mp3Header.count >= 10,
+           mp3Header[0] == 0x49, mp3Header[1] == 0x44, mp3Header[2] == 0x33 {
+            let tagTotalEnd = 10 + Self.readSyncSafeInt(mp3Header, at: 6)
+            let desiredLength = min(tagTotalEnd + 8192, 4 * 1024 * 1024)
+            if desiredLength > mp3Header.count {
+                let cappedLength: Int
+                if let resolvedSize, resolvedSize > 0 {
+                    cappedLength = Int(min(Int64(desiredLength), resolvedSize))
+                } else {
+                    cappedLength = desiredLength
+                }
+                if cappedLength > mp3Header.count,
+                   let expanded = try? await provider.readRange(path: path, offset: 0, length: cappedLength) {
+                    mp3Header = expanded
+                }
+            }
         }
 
-        var metadata = Self.parseID3(headerData: headerData, tailData: tailData, fileSize: resolvedSize)
+        var tailData: Data?
+        if let resolvedSize, resolvedSize >= 128, resolvedSize > Int64(mp3Header.count) {
+            tailData = try? await provider.readRange(path: path, offset: resolvedSize - 128, length: 128)
+        } else if let resolvedSize, resolvedSize >= 128, mp3Header.count >= Int(resolvedSize) {
+            tailData = mp3Header.suffix(128)
+        }
+
+        var metadata = Self.parseID3(headerData: mp3Header, tailData: tailData, fileSize: resolvedSize)
         if metadata.codec == "UNKNOWN", !ext.isEmpty {
             metadata.codec = ext.uppercased()
         }

@@ -49,13 +49,25 @@ public final class AppEnvironment {
     /// Optional shared request to switch tabs or expand Now Playing from nested views.
     public var shouldPresentNowPlaying: Bool = false
 
+    /// Persisted search state so closing and reopening Search keeps previous results ready to tap.
+    public var lastSearchQuery: String = "" {
+        didSet {
+            UserDefaults.standard.set(lastSearchQuery, forKey: lastSearchQueryDefaultsKey)
+        }
+    }
+    public var lastSearchFilterState: LibraryFilterState = LibraryFilterState()
+    public var lastSearchAlbums: [AlbumSummary] = []
+    public var lastSearchArtists: [ArtistSummary] = []
+    public var lastSearchTracks: [Track] = []
+
     private let artworkDirectory: URL
     private let lastScanDatesDefaultsKey = "com.olien.player.lastScanDates.v1"
     private let pendingScanIDsDefaultsKey = "com.olien.player.pendingScanIDs.v1"
+    private let lastSearchQueryDefaultsKey = "com.olien.player.lastSearchQuery.v1"
     private let artworkSchemaVersionKey = "com.olien.player.artworkSchemaVersion"
     private let currentArtworkSchemaVersion = 2
     private let metadataSchemaVersionKey = "com.olien.player.metadataSchemaVersion"
-    private let currentMetadataSchemaVersion = 3
+    private let currentMetadataSchemaVersion = 4
     private var pendingScanServerIDs: Set<UUID> = []
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
     private var artworkBackfillTask: Task<Void, Never>?
@@ -107,6 +119,7 @@ public final class AppEnvironment {
 
         loadLastScanDates()
         loadPendingScanServerIDs()
+        self.lastSearchQuery = UserDefaults.standard.string(forKey: lastSearchQueryDefaultsKey) ?? ""
 
         playerEngine.onTrackChanged = { [weak self] track in
             Task { @MainActor [weak self] in
@@ -135,22 +148,34 @@ public final class AppEnvironment {
         let savedMetadataVersion = UserDefaults.standard.integer(forKey: metadataSchemaVersionKey)
         if savedMetadataVersion < currentMetadataSchemaVersion {
             do {
-                try await database.dbWriter.write { db in
-                    try db.execute(sql: """
-                        UPDATE tracks
-                        SET remote_etag = '__rescan_v3__', modified_at = NULL
-                        WHERE artist = 'Unknown Artist'
-                           OR LOWER(file_path) LIKE '%.m4a'
-                           OR LOWER(file_path) LIKE '%.mp4'
-                           OR LOWER(file_path) LIKE '%.alac'
-                           OR LOWER(file_path) LIKE '%.aac'
-                        """)
+                if savedMetadataVersion < 3 {
+                    try await database.dbWriter.write { db in
+                        try db.execute(sql: """
+                            UPDATE tracks
+                            SET remote_etag = '__rescan_v3__', modified_at = NULL
+                            WHERE artist = 'Unknown Artist'
+                               OR LOWER(file_path) LIKE '%.m4a'
+                               OR LOWER(file_path) LIKE '%.mp4'
+                               OR LOWER(file_path) LIKE '%.alac'
+                               OR LOWER(file_path) LIKE '%.aac'
+                            """)
+                    }
+                } else {
+                    // v4: re-read only MP3 tracks missing artist metadata (large ID3v2 APIC > 128 KB fix).
+                    try await database.dbWriter.write { db in
+                        try db.execute(sql: """
+                            UPDATE tracks
+                            SET remote_etag = '__rescan_v4__', modified_at = NULL
+                            WHERE artist = 'Unknown Artist'
+                              AND LOWER(file_path) LIKE '%.mp3'
+                            """)
+                    }
                 }
-                // Clear completed scan markers so autoResumeScansIfNeeded re-reads MP4 ©nam/©ART/©alb tags.
+                // Clear completed scan markers so autoResumeScansIfNeeded re-reads affected tracks.
                 lastScanDates.removeAll()
                 saveLastScanDates()
                 UserDefaults.standard.set(currentMetadataSchemaVersion, forKey: metadataSchemaVersionKey)
-                AppLogger.shared.info("Metadata", "Scheduled v\(currentMetadataSchemaVersion) MP4 tag re-scan for affected tracks.")
+                AppLogger.shared.info("Metadata", "Scheduled v\(currentMetadataSchemaVersion) tag re-scan for affected tracks.")
             } catch {
                 AppLogger.shared.error("Metadata", "v\(currentMetadataSchemaVersion) migration failed: \(error.localizedDescription)")
             }

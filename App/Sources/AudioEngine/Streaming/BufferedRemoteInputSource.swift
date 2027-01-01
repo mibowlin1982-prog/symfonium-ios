@@ -126,6 +126,14 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
         }
     }
 
+    /// `true` after `close()` has been called.
+    public var isClosed: Bool {
+        state.withLock {
+            if case .closed = $0.mode { return true }
+            return false
+        }
+    }
+
     /// Last asynchronous prefetch error encountered, if any.
     public var lastError: Error? {
         state.withLock { $0.lastError }

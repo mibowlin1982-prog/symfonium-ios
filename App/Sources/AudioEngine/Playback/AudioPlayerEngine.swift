@@ -203,8 +203,11 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 
 /// Thread-safe context retained for the full lifetime of an `AudioFileID` / `ExtAudioFileRef`
 /// callback session so `clientData` is never freed before `AudioFileClose`.
-/// Caches probed header segments (up to 2 MB total across up to 32 disjoint regions) so
-/// MP4/M4A `AudioFileOpenWithCallbacks` probing completes in ~2 HTTP requests instead of 10+.
+/// - During header probing: caches up to 32 disjoint 64 KB segments (2 MB max) so MP4/M4A
+///   `moov` and ID3v1/ID3v2 jumps complete in ~2 HTTP requests instead of 10+.
+/// - Always (even after probing finishes): keeps a 256 KB rolling history window so MP3
+///   parsers that re-read the previous 4-byte frame header (`req=1027 -> backward seek -> req=4`)
+///   hit RAM instantaneously without wiping `RingBuffer` or firing duplicate HTTP requests!
 private final class RemoteReadContext: @unchecked Sendable {
     struct CachedSegment {
         let offset: Int64
@@ -216,9 +219,12 @@ private final class RemoteReadContext: @unchecked Sendable {
     let probeBlockSize = 64 * 1024
     let maxCachedBytes = 2 * 1024 * 1024
     let maxSegments = 32
+    let recentWindowLimit = 256 * 1024
     private let lock = NSLock()
     private var segments: [CachedSegment] = []
     private var totalCachedBytes = 0
+    private var recentOffset: Int64 = 0
+    private var recentData = Data()
     private var logCount = 0
     private var isProbingHeader = true
 
@@ -251,7 +257,16 @@ private final class RemoteReadContext: @unchecked Sendable {
         let reqEnd = position + Int64(length)
         lock.lock()
         defer { lock.unlock() }
-        for seg in segments {
+        // 1. Check rolling history window first (covers MP3 backward 4-byte frame header re-reads).
+        let recentEnd = recentOffset + Int64(recentData.count)
+        if !recentData.isEmpty && position >= recentOffset && reqEnd <= recentEnd {
+            let relStart = Int(position - recentOffset)
+            let startIdx = recentData.startIndex + relStart
+            recentData[startIdx..<(startIdx + length)].copyBytes(to: dst, count: length)
+            return true
+        }
+        // 2. Check disjoint header probe segments (most recent first).
+        for seg in segments.reversed() {
             if position >= seg.offset && reqEnd <= seg.endOffset {
                 let relStart = Int(position - seg.offset)
                 let startIdx = seg.data.startIndex + relStart
@@ -260,6 +275,51 @@ private final class RemoteReadContext: @unchecked Sendable {
             }
         }
         return false
+    }
+
+    func recordRecentRead(at offset: Int64, bytes: UnsafePointer<UInt8>, count: Int) {
+        guard offset >= 0, count > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let incomingEnd = offset + Int64(count)
+        let recentEnd = recentOffset + Int64(recentData.count)
+        if recentData.isEmpty {
+            if count > recentWindowLimit {
+                let skip = count - recentWindowLimit
+                recentOffset = offset + Int64(skip)
+                recentData = Data(bytes: bytes.advanced(by: skip), count: recentWindowLimit)
+            } else {
+                recentOffset = offset
+                recentData = Data(bytes: bytes, count: count)
+            }
+        } else if offset >= recentOffset && offset <= recentEnd {
+            // Overlapping or contiguous forward read — append only the new tail bytes.
+            if incomingEnd > recentEnd {
+                let skip = Int(recentEnd - offset)
+                let addCount = count - skip
+                if addCount > 0 {
+                    recentData.append(bytes.advanced(by: skip), count: addCount)
+                }
+            }
+        } else if incomingEnd <= recentEnd && offset >= recentOffset {
+            // Already completely inside rolling window.
+            return
+        } else {
+            // Disjoint jump — reset rolling window to this new region.
+            if count > recentWindowLimit {
+                let skip = count - recentWindowLimit
+                recentOffset = offset + Int64(skip)
+                recentData = Data(bytes: bytes.advanced(by: skip), count: recentWindowLimit)
+            } else {
+                recentOffset = offset
+                recentData = Data(bytes: bytes, count: count)
+            }
+        }
+        if recentData.count > recentWindowLimit {
+            let trim = recentData.count - recentWindowLimit
+            recentData.removeFirst(trim)
+            recentOffset += Int64(trim)
+        }
     }
 
     func storeSegment(at offset: Int64, bytes: UnsafePointer<UInt8>, count: Int) {
@@ -332,9 +392,14 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         let ctxBox = Unmanaged.passRetained(readContext).toOpaque()
         self.clientBox = ctxBox
 
+        let openStartedAt = Date()
         let readProc: AudioFile_ReadProc = { clientData, position, requestCount, buffer, actualCount in
             let context = Unmanaged<RemoteReadContext>.fromOpaque(clientData).takeUnretainedValue()
             let source = context.source
+            if source.isClosed {
+                actualCount.pointee = 0
+                return kAudioFileEndOfFileError
+            }
             let total = source.totalLength
             guard position >= 0, requestCount > 0 else {
                 actualCount.pointee = 0
@@ -457,8 +522,12 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                 totalCopied += copyCount
             }
 
-            if totalCopied > 0 && context.isHeaderProbeActive() {
-                context.storeSegment(at: position, bytes: UnsafePointer(scratch), count: totalCopied)
+            if totalCopied > 0 {
+                // Always record into the rolling 256 KB backward-seek window (prevents MP3 frame re-read storms).
+                context.recordRecentRead(at: position, bytes: UnsafePointer(scratch), count: totalCopied)
+                if context.isHeaderProbeActive() {
+                    context.storeSegment(at: position, bytes: UnsafePointer(scratch), count: totalCopied)
+                }
             }
 
             let delivered = min(totalCopied, clampedRequest)
@@ -577,18 +646,36 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         // Header probing is complete; switch to linear streaming mode (no extra 64 KB prefetch allocations).
         readContext.finishHeaderProbe()
 
-        var totalFrames: Int64 = 0
-        var frameSize = UInt32(MemoryLayout<Int64>.size)
-        let getLenStatus = ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileLengthFrames, &frameSize, &totalFrames)
-        if getLenStatus == noErr && totalFrames > 0 && resolvedSourceRate > 0 {
-            self.durationSeconds = Double(totalFrames) / resolvedSourceRate
-        } else {
-            self.durationSeconds = 0
+        // Avoid kExtAudioFileProperty_FileLengthFrames on remote MP3/AAC streams because without a
+        // Xing/VBRI header CoreAudio scans the ENTIRE file over HTTP/WebDAV before returning!
+        let isStreamScannedFormat = (fileTypeHint == kAudioFileMP3Type || fileTypeHint == kAudioFileAAC_ADTSType)
+            || fileFormat.mFormatID == kAudioFormatMPEGLayer3
+            || fileFormat.mFormatID == kAudioFormatMPEG4AAC
+        var resolvedDuration: TimeInterval = 0
+        if !isStreamScannedFormat {
+            var totalFrames: Int64 = 0
+            var frameSize = UInt32(MemoryLayout<Int64>.size)
+            let getLenStatus = ExtAudioFileGetProperty(extRef, kExtAudioFileProperty_FileLengthFrames, &frameSize, &totalFrames)
+            if getLenStatus == noErr && totalFrames > 0 && resolvedSourceRate > 0 {
+                resolvedDuration = Double(totalFrames) / resolvedSourceRate
+            }
         }
+        if resolvedDuration <= 0 {
+            var estDuration: Float64 = 0
+            var estSize = UInt32(MemoryLayout<Float64>.size)
+            let estStatus = AudioFileGetProperty(afID, kAudioFilePropertyEstimatedDuration, &estSize, &estDuration)
+            if estStatus == noErr && estDuration.isFinite && estDuration > 0 {
+                resolvedDuration = estDuration
+            } else if remoteSource.track.duration > 0 {
+                resolvedDuration = remoteSource.track.duration
+            }
+        }
+        self.durationSeconds = resolvedDuration
 
+        let openMs = Int(Date().timeIntervalSince(openStartedAt) * 1000)
         AppLogger.shared.info(
             "AudioEngine",
-            "Opened remote stream decoder: format=\(remoteSource.track.audioFormat) srcSR=\(Int(resolvedSourceRate)) srcCh=\(fileFormat.mChannelsPerFrame) outSR=\(Int(canonicalFormat.sampleRate)) outCh=\(canonicalFormat.channelCount) dur=\(String(format: "%.1f", self.durationSeconds))s"
+            "Opened remote stream decoder: format=\(remoteSource.track.audioFormat) srcSR=\(Int(resolvedSourceRate)) srcCh=\(fileFormat.mChannelsPerFrame) outSR=\(Int(canonicalFormat.sampleRate)) outCh=\(canonicalFormat.channelCount) dur=\(String(format: "%.1f", self.durationSeconds))s openMs=\(openMs)"
         )
     }
 

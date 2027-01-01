@@ -35,10 +35,34 @@ public final class SearchViewModel {
     public init(environment: AppEnvironment) {
         self.environment = environment
         self.database = environment.database
+        // Restore previous search state immediately so reopening Search preserves results.
+        self.query = environment.lastSearchQuery
+        self.filterState = environment.lastSearchFilterState
+        self.albums = environment.lastSearchAlbums
+        self.artists = environment.lastSearchArtists
+        self.results = environment.lastSearchTracks
     }
 
     public func attach(environment: AppEnvironment) {
         self.environment = environment
+        let hadNoLocalResults = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && results.isEmpty && albums.isEmpty && artists.isEmpty
+        if hadNoLocalResults && !environment.lastSearchQuery.isEmpty {
+            self.query = environment.lastSearchQuery
+            self.filterState = environment.lastSearchFilterState
+            self.albums = environment.lastSearchAlbums
+            self.artists = environment.lastSearchArtists
+            self.results = environment.lastSearchTracks
+        }
+    }
+
+    private func persistStateToEnvironment() {
+        guard let environment else { return }
+        environment.lastSearchQuery = query
+        environment.lastSearchFilterState = filterState
+        environment.lastSearchAlbums = albums
+        environment.lastSearchArtists = artists
+        environment.lastSearchTracks = results
     }
 
     public func loadGenres() async {
@@ -86,6 +110,17 @@ public final class SearchViewModel {
             results = []
             isSearching = false
             errorMessage = nil
+            persistStateToEnvironment()
+            return
+        }
+
+        // Skip redundant re-fetch when reopening Search with already-cached results for this query.
+        if let environment,
+           environment.lastSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == currentQuery,
+           (!albums.isEmpty || !artists.isEmpty || !results.isEmpty) {
+            isSearching = false
+            errorMessage = nil
+            environment.lastSearchFilterState = filterState
             return
         }
 
@@ -104,6 +139,7 @@ public final class SearchViewModel {
             artists = []
             results = []
             isSearching = false
+            persistStateToEnvironment()
             return
         }
 
@@ -122,6 +158,7 @@ public final class SearchViewModel {
                     )
                 }
                 errorMessage = nil
+                persistStateToEnvironment()
             } else if let database {
                 let found = try await Self.performFTS5Search(database: database, query: trimmed)
                 guard !Task.isCancelled else { return }
@@ -243,14 +280,21 @@ public struct SearchView: View {
             }
             .onChange(of: filterState) { _, newValue in
                 viewModel?.filterState = newValue
+                env.lastSearchFilterState = newValue
             }
             .task {
                 if viewModel == nil {
                     let vm = SearchViewModel(environment: env)
-                    vm.filterState = filterState
-                    vm.query = queryText
+                    let restoredQuery = env.lastSearchQuery
+                    let restoredFilter = env.lastSearchFilterState
+                    queryText = restoredQuery
+                    filterState = restoredFilter
                     viewModel = vm
                     await vm.loadGenres()
+                    let hasCached = !vm.albums.isEmpty || !vm.artists.isEmpty || !vm.results.isEmpty
+                    if !restoredQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCached {
+                        await vm.executeSearch(query: restoredQuery)
+                    }
                 } else {
                     viewModel?.attach(environment: env)
                     await viewModel?.loadGenres()
