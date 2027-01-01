@@ -85,9 +85,13 @@ public struct PlayerArtworkThumbnail: View {
     public var body: some View {
         Group {
             if let loadedImage {
-                Image(uiImage: loadedImage)
-                    .resizable()
-                    .scaledToFill()
+                ZStack {
+                    Color(.secondarySystemFill).opacity(0.65)
+                    Image(uiImage: loadedImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 ZStack {
                     LinearGradient(

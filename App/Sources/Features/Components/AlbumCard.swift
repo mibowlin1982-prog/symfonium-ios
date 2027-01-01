@@ -88,19 +88,27 @@ public struct ArtworkImageView: View {
     }
 
     public var body: some View {
-        ZStack {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                placeholderView
+        // Lock layout to a strict 1:1 square so tall/wide covers (e.g. 8cm singles)
+        // never distort grid rows, while `.scaledToFit()` preserves aspect ratio with zero cropping.
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image {
+                    ZStack {
+                        Color(.secondarySystemFill).opacity(0.65)
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    placeholderView
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: taskID) {
-            await loadImage()
-        }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: taskID) {
+                await loadImage()
+            }
     }
 
     private var taskID: String {

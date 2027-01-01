@@ -394,12 +394,16 @@ public struct NowPlayingView: View {
 
     private func artworkOrLyricsFlipCard(for track: Track, size: CGFloat) -> some View {
         ZStack {
-            // Front: Square Rounded Artwork
+            // Front: Square Rounded Artwork (preserves aspect ratio without cropping)
             Group {
                 if let highResArtwork {
-                    Image(uiImage: highResArtwork)
-                        .resizable()
-                        .scaledToFill()
+                    ZStack {
+                        warmPalette.surfacePill.swiftUIColor.opacity(0.55)
+                        Image(uiImage: highResArtwork)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else {
                     PlayerArtworkThumbnail(
                         track: track,
