@@ -28,6 +28,7 @@ public struct SongsTabView: View {
     @State private var navigationAlbum: AlbumSummary?
     @State private var navigationArtist: ArtistSummary?
     @State private var toastMessage: String?
+    @State private var playlistPickerTrack: Track?
 
     public init(
         onOpenSettings: (() -> Void)? = nil,
@@ -150,6 +151,13 @@ public struct SongsTabView: View {
             }
             .sheet(isPresented: $isPresentingSearch) {
                 SearchView(onDismiss: { isPresentingSearch = false })
+            }
+            .sheet(item: $playlistPickerTrack) { track in
+                PlaylistPickerSheet(
+                    track: track,
+                    queueTracks: [],
+                    artworkURLProvider: PlaylistArtworkLookup.provider(size: .grid300)
+                )
             }
             .task(id: queryTaskKey) {
                 await loadSongs()
@@ -392,6 +400,9 @@ public struct SongsTabView: View {
                             onAddToQueue: {
                                 env.enqueue([track])
                                 showToast("已加入佇列")
+                            },
+                            onAddToPlaylist: {
+                                playlistPickerTrack = track
                             },
                             onGoToAlbum: track.albumID.map { albumID in
                                 {

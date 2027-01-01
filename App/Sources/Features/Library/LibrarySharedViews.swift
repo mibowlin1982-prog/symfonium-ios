@@ -125,6 +125,7 @@ public struct LibraryMultiSelectBar: View {
     public var onPlay: () -> Void
     public var onPlayNext: () -> Void
     public var onAddToQueue: () -> Void
+    public var onAddToPlaylist: (() -> Void)?
     public var onCancel: () -> Void
 
     public init(
@@ -133,6 +134,7 @@ public struct LibraryMultiSelectBar: View {
         onPlay: @escaping () -> Void,
         onPlayNext: @escaping () -> Void,
         onAddToQueue: @escaping () -> Void,
+        onAddToPlaylist: (() -> Void)? = nil,
         onCancel: @escaping () -> Void
     ) {
         self.selectedCount = selectedCount
@@ -140,6 +142,7 @@ public struct LibraryMultiSelectBar: View {
         self.onPlay = onPlay
         self.onPlayNext = onPlayNext
         self.onAddToQueue = onAddToQueue
+        self.onAddToPlaylist = onAddToPlaylist
         self.onCancel = onCancel
     }
 
@@ -159,6 +162,9 @@ public struct LibraryMultiSelectBar: View {
             iconButton("play.fill", label: "播放已選項目", action: onPlay)
             iconButton("text.line.first.and.arrowtriangle.forward", label: "下一首播放", action: onPlayNext)
             iconButton("text.line.last.and.arrowtriangle.forward", label: "加入佇列", action: onAddToQueue)
+            if let onAddToPlaylist {
+                iconButton("music.note.list", label: "加入播放清單", action: onAddToPlaylist)
+            }
 
             Button("完成", action: onCancel)
                 .font(.subheadline.weight(.semibold))
@@ -204,6 +210,7 @@ public struct LibraryTrackRow: View {
     public var onToggleFavorite: () -> Void
     public var onPlayNext: () -> Void
     public var onAddToQueue: () -> Void
+    public var onAddToPlaylist: (() -> Void)?
     public var onGoToAlbum: (() -> Void)?
     public var onGoToArtist: (() -> Void)?
 
@@ -221,6 +228,7 @@ public struct LibraryTrackRow: View {
         onToggleFavorite: @escaping () -> Void,
         onPlayNext: @escaping () -> Void,
         onAddToQueue: @escaping () -> Void,
+        onAddToPlaylist: (() -> Void)? = nil,
         onGoToAlbum: (() -> Void)? = nil,
         onGoToArtist: (() -> Void)? = nil
     ) {
@@ -237,6 +245,7 @@ public struct LibraryTrackRow: View {
         self.onToggleFavorite = onToggleFavorite
         self.onPlayNext = onPlayNext
         self.onAddToQueue = onAddToQueue
+        self.onAddToPlaylist = onAddToPlaylist
         self.onGoToAlbum = onGoToAlbum
         self.onGoToArtist = onGoToArtist
     }
@@ -344,6 +353,11 @@ public struct LibraryTrackRow: View {
                     }
                     Button(action: onAddToQueue) {
                         Label("加入佇列", systemImage: "text.line.last.and.arrowtriangle.forward")
+                    }
+                    if let onAddToPlaylist {
+                        Button(action: onAddToPlaylist) {
+                            Label("加入播放清單", systemImage: "music.note.list")
+                        }
                     }
                     Button(action: onToggleFavorite) {
                         Label(

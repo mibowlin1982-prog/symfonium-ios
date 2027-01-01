@@ -13,6 +13,8 @@ public struct AlbumDetailView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading: Bool = true
     @State private var toastMessage: String?
+    @State private var playlistPickerTrack: Track?
+    @State private var batchPlaylistTarget: PlaylistBatchTarget?
 
     public init(album: AlbumSummary) {
         self.album = album
@@ -116,6 +118,11 @@ public struct AlbumDetailView: View {
                     } label: {
                         Label("加入佇列", systemImage: "text.line.last.and.arrowtriangle.forward")
                     }
+                    Button {
+                        openAlbumPlaylistPicker()
+                    } label: {
+                        Label("整張加入播放清單", systemImage: "music.note.list")
+                    }
                     Divider()
                     Button {
                         toggleAlbumFavorite()
@@ -145,6 +152,18 @@ public struct AlbumDetailView: View {
         }
         .task(id: env.libraryVersion) {
             await loadTracks()
+        }
+        .sheet(item: $playlistPickerTrack) { track in
+            PlaylistPickerSheet(
+                track: track,
+                queueTracks: tracks,
+                artworkURLProvider: PlaylistArtworkLookup.provider(size: .grid300)
+            )
+        }
+        .sheet(item: $batchPlaylistTarget) { target in
+            BatchAddToPlaylistSheet(target: target) { message in
+                showToast(message)
+            }
         }
     }
 
@@ -263,6 +282,9 @@ public struct AlbumDetailView: View {
                 smallActionButton("text.line.last.and.arrowtriangle.forward", title: "加入佇列") {
                     enqueueAlbum()
                 }
+                smallActionButton("music.note.list", title: "播放清單") {
+                    openAlbumPlaylistPicker()
+                }
                 smallActionButton(
                     hasAnyFavorite ? "heart.fill" : "heart",
                     title: hasAnyFavorite ? "已最愛" : "最愛",
@@ -343,6 +365,9 @@ public struct AlbumDetailView: View {
                     onAddToQueue: {
                         env.enqueue([track])
                         showToast("已加入佇列")
+                    },
+                    onAddToPlaylist: {
+                        playlistPickerTrack = track
                     }
                 )
                 .opacity(showAlbumArtistDiff ? 1.0 : 1.0)
@@ -378,6 +403,17 @@ public struct AlbumDetailView: View {
         guard !tracks.isEmpty else { return }
         env.enqueue(tracks)
         showToast("已將 \(tracks.count) 首加入佇列")
+    }
+
+    private func openAlbumPlaylistPicker() {
+        guard !tracks.isEmpty else { return }
+        batchPlaylistTarget = PlaylistBatchTarget(
+            title: displayTitle,
+            subtitle: displayArtist,
+            tracks: tracks,
+            suggestedPlaylistName: displayTitle,
+            artworkHash: album.effectiveArtworkHash
+        )
     }
 
     private func toggleFavorite(track: Track, at index: Int) async {

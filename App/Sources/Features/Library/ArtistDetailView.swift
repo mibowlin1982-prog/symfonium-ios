@@ -14,6 +14,7 @@ public struct ArtistDetailView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading: Bool = true
     @State private var toastMessage: String?
+    @State private var playlistPickerTrack: Track?
 
     public init(artist: ArtistSummary) {
         self.artist = artist
@@ -69,6 +70,13 @@ public struct ArtistDetailView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: env.libraryVersion) {
             await loadArtistContent()
+        }
+        .sheet(item: $playlistPickerTrack) { track in
+            PlaylistPickerSheet(
+                track: track,
+                queueTracks: tracks,
+                artworkURLProvider: PlaylistArtworkLookup.provider(size: .grid300)
+            )
         }
     }
 
@@ -236,6 +244,9 @@ public struct ArtistDetailView: View {
                     onAddToQueue: {
                         env.enqueue([track])
                         showToast("已加入佇列")
+                    },
+                    onAddToPlaylist: {
+                        playlistPickerTrack = track
                     }
                 )
             }

@@ -26,6 +26,7 @@ public struct AlbumsTabView: View {
     @State private var isLoading: Bool = true
     @State private var isPresentingSearch: Bool = false
     @State private var toastMessage: String?
+    @State private var batchPlaylistTarget: PlaylistBatchTarget?
 
     public init(
         onOpenSettings: (() -> Void)? = nil,
@@ -102,6 +103,7 @@ public struct AlbumsTabView: View {
                             onPlay: { performMultiSelectAction(.play) },
                             onPlayNext: { performMultiSelectAction(.playNext) },
                             onAddToQueue: { performMultiSelectAction(.enqueue) },
+                            onAddToPlaylist: { performMultiSelectAction(.addToPlaylist) },
                             onCancel: {
                                 isMultiSelecting = false
                                 selectedAlbumIDs.removeAll()
@@ -123,6 +125,11 @@ public struct AlbumsTabView: View {
             }
             .sheet(isPresented: $isPresentingSearch) {
                 SearchView(onDismiss: { isPresentingSearch = false })
+            }
+            .sheet(item: $batchPlaylistTarget) { target in
+                BatchAddToPlaylistSheet(target: target) { message in
+                    showToast(message)
+                }
             }
             .task(id: queryTaskKey) {
                 await loadAlbums()
@@ -560,6 +567,22 @@ public struct AlbumsTabView: View {
         } label: {
             Label("加入佇列", systemImage: "text.line.last.and.arrowtriangle.forward")
         }
+        Button {
+            Task {
+                let tracks = await env.tracks(inAlbum: album.id)
+                guard !tracks.isEmpty else { return }
+                let title = LibraryFormatters.safeAlbumTitle(album.title)
+                batchPlaylistTarget = PlaylistBatchTarget(
+                    title: title,
+                    subtitle: LibraryFormatters.safeAlbumArtist(album.albumArtist),
+                    tracks: tracks,
+                    suggestedPlaylistName: title,
+                    artworkHash: album.effectiveArtworkHash
+                )
+            }
+        } label: {
+            Label("加入播放清單", systemImage: "music.note.list")
+        }
     }
 
     // MARK: - Actions & Data
@@ -581,16 +604,16 @@ public struct AlbumsTabView: View {
     }
 
     private enum BatchAction {
-        case play, playNext, enqueue
+        case play, playNext, enqueue, addToPlaylist
     }
 
     private func performMultiSelectAction(_ action: BatchAction) {
-        let ids = albums.map(\.id).filter { selectedAlbumIDs.contains($0) }
-        guard !ids.isEmpty else { return }
+        let selectedAlbums = albums.filter { selectedAlbumIDs.contains($0.id) }
+        guard !selectedAlbums.isEmpty else { return }
         Task {
             var collected: [Track] = []
-            for id in ids {
-                let tracks = await env.tracks(inAlbum: id)
+            for album in selectedAlbums {
+                let tracks = await env.tracks(inAlbum: album.id)
                 collected.append(contentsOf: tracks)
             }
             guard !collected.isEmpty else { return }
@@ -603,6 +626,21 @@ public struct AlbumsTabView: View {
             case .enqueue:
                 env.enqueue(collected)
                 showToast("已將 \(collected.count) 首加入佇列")
+            case .addToPlaylist:
+                let first = selectedAlbums.first
+                let title = selectedAlbums.count == 1
+                    ? LibraryFormatters.safeAlbumTitle(first?.title)
+                    : "已選 \(selectedAlbums.count) 張專輯"
+                let subtitle = selectedAlbums.count == 1
+                    ? LibraryFormatters.safeAlbumArtist(first?.albumArtist)
+                    : nil
+                batchPlaylistTarget = PlaylistBatchTarget(
+                    title: title,
+                    subtitle: subtitle,
+                    tracks: collected,
+                    suggestedPlaylistName: selectedAlbums.count == 1 ? title : nil,
+                    artworkHash: first?.effectiveArtworkHash
+                )
             }
             isMultiSelecting = false
             selectedAlbumIDs.removeAll()
