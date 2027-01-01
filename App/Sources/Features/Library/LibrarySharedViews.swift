@@ -325,7 +325,7 @@ public struct FloatingTrackSelectionBar: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(hasSelection ? .primary : .secondary.opacity(0.42))
+                .foregroundStyle(hasSelection ? Color.primary : Color.secondary.opacity(0.42))
                 .frame(width: 32, height: 36)
                 .contentShape(Rectangle())
         }
