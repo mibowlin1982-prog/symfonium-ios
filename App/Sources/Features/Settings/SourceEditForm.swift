@@ -272,7 +272,7 @@ public struct SourceEditForm: View {
                 .font(.system(size: 30, weight: .bold))
                 .foregroundStyle(SettingsPalette.primaryText)
 
-            Text("Olien Player 會在更新時測試已變更的參數。請確認媒體源在線上。")
+            Text("Olein Player 會在更新時測試已變更的參數。請確認媒體源在線上。")
                 .font(.system(size: 14))
                 .foregroundStyle(SettingsPalette.secondaryText)
                 .multilineTextAlignment(.center)

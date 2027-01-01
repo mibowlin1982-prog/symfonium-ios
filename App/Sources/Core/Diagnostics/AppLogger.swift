@@ -15,7 +15,7 @@ public enum AppLogLevel: String, Sendable, CaseIterable {
     case crash = "CRASH"
 }
 
-/// Thread-safe persistent diagnostic & crash logger for Olien Player.
+/// Thread-safe persistent diagnostic & crash logger for Olein Player.
 ///
 /// Writes structured entries to `Application Support/OlienPlayer/Logs/olien-diagnostic.log`
 /// with automatic rotation (2 MB max + `.prev` backup), keeps an in-memory tail for UI preview,
@@ -237,11 +237,11 @@ public final class AppLogger: @unchecked Sendable {
     public func exportReportFileURL(contextSummary: String? = nil) -> URL? {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let filename = "OlienPlayer-Log-\(formatter.string(from: Date())).txt"
+        let filename = "OleinPlayer-Log-\(formatter.string(from: Date())).txt"
         let exportURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
 
         var headerLines: [String] = [
-            "Olien Player Diagnostic Report",
+            "Olein Player Diagnostic Report",
             "Generated: \(Self.currentTimestampString())"
         ]
 

@@ -68,6 +68,7 @@ public struct NowPlayingView: View {
     @State private var isShowingLyricsSheet = false
     @State private var isShowingEQSheet = false
     @State private var isShowingSleepTimerSheet = false
+    @State private var isShowingPlaylistSheet = false
 
     @State private var artworkDragOffset: CGFloat = 0
     @State private var isScrubbing = false
@@ -247,6 +248,15 @@ public struct NowPlayingView: View {
                 palette: warmPalette
             )
         }
+        .sheet(isPresented: $isShowingPlaylistSheet) {
+            if let track = engine.currentTrack {
+                PlaylistPickerSheet(
+                    track: track,
+                    queueTracks: engine.queue.items.map(\.track),
+                    artworkURLProvider: artworkURLProvider
+                )
+            }
+        }
     }
 
     // MARK: - Top Bar
@@ -349,6 +359,11 @@ public struct NowPlayingView: View {
                         fav ? "取消最愛" : "加入最愛",
                         systemImage: fav ? "heart.slash" : "heart"
                     )
+                }
+                Button {
+                    isShowingPlaylistSheet = true
+                } label: {
+                    Label("加入播放清單／匯出", systemImage: "text.badge.plus")
                 }
                 if let onToggleOfflineCache {
                     Button {
@@ -666,10 +681,32 @@ public struct NowPlayingView: View {
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(warmPalette.inkSecondary.swiftUIColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(warmPalette.surfacePill.swiftUIColor.opacity(0.85))
                 .clipShape(Capsule())
+
+                Button {
+                    isShowingPlaylistSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("播放清單")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(warmPalette.inkPrimary.swiftUIColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(warmPalette.surfacePill.swiftUIColor.opacity(0.95))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("加入播放清單或匯出")
 
                 if showWakingNASBadge {
                     HStack(spacing: 5) {

@@ -29,7 +29,7 @@ public enum HomeSectionKind: String, CaseIterable, Identifiable, Codable, Sendab
     }
 }
 
-/// Symfonium-inspired Olien Player Home Dashboard matching the Traditional Chinese reference layout.
+/// Symfonium-inspired Olein Player Home Dashboard matching the Traditional Chinese reference layout.
 public struct HomeDashboardView: View {
     @Environment(AppEnvironment.self) private var env
 
@@ -118,7 +118,7 @@ public struct HomeDashboardView: View {
                     HStack(spacing: 10) {
                         OlienPandaLogo(size: 46)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text("Olien Player")
+                            Text("Olein Player")
                                 .font(.headline.weight(.bold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -220,7 +220,7 @@ public struct HomeDashboardView: View {
                 .padding(.top, 8)
 
             VStack(spacing: 6) {
-                Text("歡迎使用 Olien Player")
+                Text("歡迎使用 Olein Player")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.primary)
 

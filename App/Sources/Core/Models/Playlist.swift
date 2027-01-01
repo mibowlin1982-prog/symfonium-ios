@@ -74,3 +74,18 @@ public struct PlayHistoryEntry: Sendable, Identifiable, Codable, Hashable {
         self.completed = completed
     }
 }
+
+/// Errors thrown by playlist persistence and export operations.
+public enum PlaylistError: Error, Sendable, LocalizedError, Equatable {
+    case emptyName
+    case playlistNotFound(UUID)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "播放清單名稱不能為空"
+        case .playlistNotFound:
+            return "找不到指定的播放清單"
+        }
+    }
+}

@@ -58,7 +58,7 @@ public struct OlienBackupPayload: Sendable, Codable {
 
     public init(
         version: Int = 1,
-        appName: String = "Olien Player",
+        appName: String = "Olein Player",
         exportedAt: Date = Date(),
         servers: [ServerProfile],
         settings: [String: BackupSettingValue]
@@ -295,7 +295,7 @@ public struct BackupRestoreView: View {
     private func defaultBackupFilename() -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        return "OlienPlayer-Backup-\(formatter.string(from: Date()))"
+        return "OleinPlayer-Backup-\(formatter.string(from: Date()))"
     }
 
     private func prepareAndOpenExporter() {

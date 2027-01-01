@@ -466,7 +466,7 @@ public struct LibraryScanningBanner: View {
     }
 }
 
-/// Clean empty-state card styled with Olien Player palette.
+/// Clean empty-state card styled with Olein Player palette.
 public struct LibraryEmptyStateView: View {
     public let systemImage: String
     public let title: String

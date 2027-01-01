@@ -10,7 +10,7 @@ import RemoteProviders
 import SwiftUI
 import SymfoniumCarPlay
 
-/// Main SwiftUI application entry point for Olien Player.
+/// Main SwiftUI application entry point for Olein Player.
 /// Wires `AppDatabase`, `KeychainStore`, `PerHostTLSTrustPolicy`, `AudioPlayerEngine`,
 /// `SymfoniumThemeEngine`, `AppEnvironment`, `CastSessionCoordinator`, `CarPlayDependencies`,
 /// and `RootTabView`.
@@ -34,7 +34,7 @@ public struct SymfoniumApp: App {
         AppLogger.shared.installCrashHandlers()
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        AppLogger.shared.info("SymfoniumApp", "Olien Player launched (v\(ver) build \(build))")
+        AppLogger.shared.info("SymfoniumApp", "Olein Player launched (v\(ver) build \(build))")
 
         let database = Self.makeDatabase()
         let offlineCacheManager = OfflineCacheManager()

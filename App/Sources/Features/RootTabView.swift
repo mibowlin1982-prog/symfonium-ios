@@ -5,7 +5,7 @@ import Foundation
 import Indexer
 import SwiftUI
 
-/// Primary 5-tab navigation matching Olien Player / Symfonium layout.
+/// Primary 5-tab navigation matching Olein Player / Symfonium layout.
 public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
     case home
     case albums
@@ -36,7 +36,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// Root application shell for Olien Player.
+/// Root application shell for Olein Player.
 /// Implements the 5-tab Symfonium pill-highlighted bottom bar, floating `MiniPlayerBar`
 /// above the tab bar, full-screen `NowPlayingView`, and shared Cast / Search / Settings sheets.
 public struct RootTabView: View {

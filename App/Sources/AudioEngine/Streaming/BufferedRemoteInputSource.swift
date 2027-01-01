@@ -14,6 +14,8 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
         public var chunkSize: Int
         /// Buffer fill threshold below which prefetching resumes (default: 50% of windowSize).
         public var lowWaterMark: Int
+        /// Maximum already-read bytes retained behind the read cursor for zero-HTTP small backward seeks (default: 512 KB).
+        public var backwardHistorySize: Int
         /// Task priority for active playback prefetching (highest priority over background scanning).
         public var taskPriority: TaskPriority
         /// When `true` and playing sequentially from offset 0, writes streamed bytes to `OfflineCacheManager`.
@@ -23,13 +25,16 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             windowSize: Int = 4 * 1024 * 1024,
             chunkSize: Int = 256 * 1024,
             lowWaterMark: Int? = nil,
+            backwardHistorySize: Int = 512 * 1024,
             taskPriority: TaskPriority = .userInitiated,
             writeThroughToOfflineCache: Bool = false
         ) {
             let clampedWindow = max(64 * 1024, windowSize)
+            let clampedChunk = max(16 * 1024, min(chunkSize, clampedWindow))
             self.windowSize = clampedWindow
-            self.chunkSize = max(16 * 1024, min(chunkSize, clampedWindow))
+            self.chunkSize = clampedChunk
             self.lowWaterMark = min(clampedWindow, max(16 * 1024, lowWaterMark ?? (clampedWindow / 2)))
+            self.backwardHistorySize = max(0, backwardHistorySize)
             self.taskPriority = taskPriority
             self.writeThroughToOfflineCache = writeThroughToOfflineCache
         }
@@ -76,7 +81,13 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
         self.provider = provider
         self.offlineCacheManager = offlineCacheManager
         self.configuration = configuration
-        self.ringBuffer = RingBuffer(capacity: configuration.windowSize)
+        // Cap retained backward history so prefetch always keeps ample forward room and cannot deadlock.
+        let maxAllowedHistory = max(0, configuration.windowSize - configuration.chunkSize)
+        let resolvedHistory = min(
+            configuration.backwardHistorySize,
+            min(configuration.windowSize / 4, maxAllowedHistory)
+        )
+        self.ringBuffer = RingBuffer(capacity: configuration.windowSize, maxRetainedHistory: resolvedHistory)
         self.state = OSAllocatedUnfairLock(initialState: State())
     }
 
@@ -99,6 +110,11 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
     /// Number of bytes currently buffered in the in-memory ring buffer.
     public var bufferedBytes: Int {
         ringBuffer.availableBytes
+    }
+
+    /// Number of recently read bytes currently retained behind `currentOffset` for zero-HTTP rewind.
+    public var historyBytes: Int {
+        ringBuffer.historyBytes
     }
 
     /// `true` if `open()` resolved to an offline-cached file on local disk.
@@ -263,7 +279,7 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             case invalidState
             case outOfBounds(totalLength: Int64)
             case localDisk(FileHandle)
-            case inBufferForward(waiters: [CheckedContinuation<Void, Never>])
+            case inBuffer(waiters: [CheckedContinuation<Void, Never>])
             case remote(oldTask: Task<Void, Never>?, writeHandle: FileHandle?, tempURL: URL?, waiters: [CheckedContinuation<Void, Never>])
         }
 
@@ -279,18 +295,32 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
                 state.readOffset = offset
                 return .localDisk(handle)
             case .remoteStreaming:
-                // Fast-path: forward seek inside already-buffered window avoids cancelling prefetch / network round-trip.
+                // Fast-path 1: forward seek inside already-buffered window (including exact boundary)
+                // avoids cancelling prefetch or issuing a new HTTP range request.
                 if offset >= state.readOffset {
                     let delta = offset - state.readOffset
                     if delta == 0 {
-                        return .inBufferForward(waiters: [])
+                        return .inBuffer(waiters: [])
                     }
-                    if delta < Int64(ringBuffer.availableBytes) {
+                    if delta <= Int64(ringBuffer.availableBytes) {
                         ringBuffer.skip(count: Int(delta))
                         state.readOffset = offset
                         let pending = Array(state.waiters.values)
                         state.waiters.removeAll()
-                        return .inBufferForward(waiters: pending)
+                        return .inBuffer(waiters: pending)
+                    }
+                } else {
+                    // Fast-path 2: small backward seek inside retained ring-buffer history (e.g. MP3 sliding
+                    // window / frame header re-reads) rewinds in O(1) without cancelling prefetch or wiping RAM.
+                    let backDelta = state.readOffset - offset
+                    if backDelta <= Int64(ringBuffer.historyBytes) {
+                        let rewound = ringBuffer.rewind(count: Int(backDelta))
+                        if rewound == Int(backDelta) {
+                            state.readOffset = offset
+                            let pending = Array(state.waiters.values)
+                            state.waiters.removeAll()
+                            return .inBuffer(waiters: pending)
+                        }
                     }
                 }
                 let oldTask = state.prefetchTask
@@ -328,7 +358,7 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             throw RemoteProviderError.invalidRange(offset: offset, length: Int(max(0, total)))
         case .localDisk(let handle):
             try handle.seek(toOffset: UInt64(offset))
-        case .inBufferForward(let waiters):
+        case .inBuffer(let waiters):
             for continuation in waiters {
                 continuation.resume()
             }
@@ -445,7 +475,12 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             }
 
             ensurePrefetchRunning()
-            await waitForBufferChange()
+            await waitForBufferChange { state in
+                guard case .remoteStreaming = state.mode else { return false }
+                if state.lastError != nil { return false }
+                if state.totalLength > 0 && state.readOffset >= state.totalLength { return false }
+                return ringBuffer.availableBytes == 0 && !ringBuffer.isEOF
+            }
         }
     }
 
@@ -501,7 +536,9 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
 
     private func runPrefetchLoop(startingAt startOffset: Int64, generation: UInt64) async {
         var nextOffset = startOffset
-        var isFirstChunk = true
+        var chunkIndex = 0
+        let usableCapacity = max(16 * 1024, configuration.windowSize - ringBuffer.maxRetainedHistory)
+        let minFreeNeeded = min(configuration.chunkSize, usableCapacity / 2)
 
         while !Task.isCancelled {
             let offsetSnapshot = nextOffset
@@ -517,16 +554,25 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             guard shouldContinue else { break }
 
             // Wait if ring buffer has less than one chunk of free space.
-            while ringBuffer.freeSpace < min(configuration.chunkSize, configuration.windowSize / 2) {
+            while ringBuffer.freeSpace < minFreeNeeded {
                 if Task.isCancelled { return }
                 let stillValid = state.withLock { $0.generation == generation }
                 if !stillValid { return }
-                await waitForBufferChange()
+                await waitForBufferChange { state in
+                    guard case .remoteStreaming = state.mode, state.generation == generation else { return false }
+                    return ringBuffer.freeSpace < minFreeNeeded
+                }
             }
 
-            let targetChunkSize = isFirstChunk
-                ? min(configuration.chunkSize, 64 * 1024)
-                : configuration.chunkSize
+            // Slow-start chunk ramp keeps initial track open snappy while maximizing cellular efficiency afterward.
+            let targetChunkSize: Int
+            if chunkIndex == 0 {
+                targetChunkSize = min(configuration.chunkSize, 64 * 1024)
+            } else if chunkIndex == 1 {
+                targetChunkSize = min(configuration.chunkSize, 128 * 1024)
+            } else {
+                targetChunkSize = configuration.chunkSize
+            }
             let remaining: Int
             let knownTotal = state.withLock { $0.totalLength }
             if knownTotal > 0 {
@@ -534,7 +580,7 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
             } else {
                 remaining = targetChunkSize
             }
-            isFirstChunk = false
+            chunkIndex += 1
 
             if remaining <= 0 {
                 break
@@ -577,7 +623,10 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
                         resumeWaiters()
                     }
                     if writtenTotal < chunk.count {
-                        await waitForBufferChange()
+                        await waitForBufferChange { state in
+                            guard case .remoteStreaming = state.mode, state.generation == generation else { return false }
+                            return ringBuffer.freeSpace == 0
+                        }
                     }
                 }
 
@@ -669,12 +718,26 @@ public final class BufferedRemoteInputSource: @unchecked Sendable {
         }
     }
 
-    private func waitForBufferChange() async {
+    private func waitForBufferChange(while shouldWait: @Sendable (State) -> Bool) async {
         let id = UUID()
-        await withCheckedContinuation { continuation in
-            state.withLock { state in
-                state.waiters[id] = continuation
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let resumeImmediately = state.withLock { state -> Bool in
+                    if Task.isCancelled || !shouldWait(state) {
+                        return true
+                    }
+                    state.waiters[id] = continuation
+                    return false
+                }
+                if resumeImmediately {
+                    continuation.resume()
+                }
             }
+        } onCancel: {
+            let cont = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                state.waiters.removeValue(forKey: id)
+            }
+            cont?.resume()
         }
     }
 

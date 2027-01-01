@@ -1,147 +1,230 @@
 import SwiftUI
 import UIKit
 
-/// Material-3 inspired adaptive color tokens for Olien Player.
-/// Light mode matches the soft light-blue surfaces (`#F7F9FF` bg, `#E6EBF5` cards, sky-blue quick buttons).
+/// Spotify-inspired dark-first adaptive color tokens for Olein Player.
+/// Dark mode (primary) uses the near-black cocoon (`#121212` / `#181818` / `#1f1f1f`)
+/// with `#1ed760` as the singular functional brand accent (matching `DESIGN.md`).
 public enum OlienPalette {
-    /// Main screen canvas background (`#F7F9FF` light / `#0D1117` dark).
+    // MARK: - Core Surfaces
+
+    /// Main screen canvas background (`#121212` dark / `#F6F6F6` light).
     public static let background = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.051, green: 0.067, blue: 0.090, alpha: 1.0)
-                : UIColor(red: 0.969, green: 0.976, blue: 1.000, alpha: 1.0)
+                ? UIColor(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 18.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 246.0 / 255.0, green: 246.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
         }
     )
 
-    /// Standard card / grouped container surface (`#E6EBF5` light / `#1A202C` dark).
+    /// Standard card / grouped container surface (`#181818` dark / `#EFEFEF` light).
     public static let surface = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.102, green: 0.125, blue: 0.173, alpha: 1.0)
-                : UIColor(red: 0.902, green: 0.922, blue: 0.961, alpha: 1.0)
+                ? UIColor(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 24.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 239.0 / 255.0, green: 239.0 / 255.0, blue: 239.0 / 255.0, alpha: 1.0)
         }
     )
 
-    /// Subtle pill bar container (`TopActionBar` capsule).
+    /// Subtle pill bar container (`TopActionBar` capsule, `#1F1F1F` dark / `#E8E8E8` light).
     public static let pillContainer = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.125, green: 0.153, blue: 0.212, alpha: 0.96)
-                : UIColor(red: 0.918, green: 0.933, blue: 0.965, alpha: 0.96)
+                ? UIColor(red: 31.0 / 255.0, green: 31.0 / 255.0, blue: 31.0 / 255.0, alpha: 0.96)
+                : UIColor(red: 232.0 / 255.0, green: 232.0 / 255.0, blue: 232.0 / 255.0, alpha: 0.96)
         }
     )
 
-    /// Elevated card surface for carousels and empty-state hero card.
+    /// Elevated card surface for carousels and empty-state hero card (`#252525` dark / `#FFFFFF` light).
     public static let surfaceElevated = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.133, green: 0.165, blue: 0.227, alpha: 1.0)
+                ? UIColor(red: 37.0 / 255.0, green: 37.0 / 255.0, blue: 37.0 / 255.0, alpha: 1.0)
                 : UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1.0)
         }
     )
 
-    /// Sky-blue fill for Home quick-action buttons (`歌曲混音`, `專輯混音`, etc.).
+    /// Alternate elevated card surface (`#272727` dark / `#E8E8E8` light).
+    public static let surfaceCardAlt = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 39.0 / 255.0, green: 39.0 / 255.0, blue: 39.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 232.0 / 255.0, green: 232.0 / 255.0, blue: 232.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    // MARK: - Functional Actions & Brand Accent
+
+    /// Primary Spotify Green fill for quick-action buttons, play CTAs, and active chips (`#1ED760` dark / `#1DB954` light).
     public static let quickActionFill = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.133, green: 0.224, blue: 0.349, alpha: 1.0)
-                : UIColor(red: 0.725, green: 0.839, blue: 0.980, alpha: 1.0)
+                ? UIColor(red: 30.0 / 255.0, green: 215.0 / 255.0, blue: 96.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 29.0 / 255.0, green: 185.0 / 255.0, blue: 84.0 / 255.0, alpha: 1.0)
         }
     )
 
-    /// Text/icon tint on top of `quickActionFill`.
-    public static let quickActionForeground = Color(
-        uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.863, green: 0.922, blue: 1.000, alpha: 1.0)
-                : UIColor(red: 0.055, green: 0.149, blue: 0.259, alpha: 1.0)
-        }
-    )
+    /// High-contrast ink on top of `quickActionFill` (`#000000`, WCAG AAA >= 8.1:1 on both modes).
+    public static let quickActionForeground = Color.black
 
-    /// Soft bottom tab bar backdrop (`#EEF2FA` light / `#121721` dark).
-    public static let tabBarBackground = Color(
-        uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.071, green: 0.090, blue: 0.129, alpha: 0.98)
-                : UIColor(red: 0.933, green: 0.949, blue: 0.980, alpha: 0.98)
-        }
-    )
-
-    /// Selected tab icon pill highlight (`#D6E3F8` light / `#233754` dark).
-    public static let tabSelectedPill = Color(
-        uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.137, green: 0.216, blue: 0.329, alpha: 1.0)
-                : UIColor(red: 0.839, green: 0.890, blue: 0.973, alpha: 1.0)
-        }
-    )
-
-    /// Selected tab icon foreground.
-    public static let tabSelectedForeground = Color(
-        uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.820, green: 0.902, blue: 1.000, alpha: 1.0)
-                : UIColor(red: 0.118, green: 0.212, blue: 0.349, alpha: 1.0)
-        }
-    )
-
-    /// Coral-red accent for Settings gear icon and important alerts (matches screenshot).
-    public static let settingsAccent = Color(
-        uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.961, green: 0.451, blue: 0.412, alpha: 1.0)
-                : UIColor(red: 0.851, green: 0.294, blue: 0.263, alpha: 1.0)
-        }
-    )
-
-    /// Brand primary blue accent.
+    /// Brand primary green accent (`#1ED760` dark / accessible `#117A37` on light surfaces).
     public static let primaryAccent = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.478, green: 0.682, blue: 1.000, alpha: 1.0)
-                : UIColor(red: 0.180, green: 0.373, blue: 0.659, alpha: 1.0)
+                ? UIColor(red: 30.0 / 255.0, green: 215.0 / 255.0, blue: 96.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 17.0 / 255.0, green: 122.0 / 255.0, blue: 55.0 / 255.0, alpha: 1.0)
         }
     )
 
-    /// Heart / favorite badge tint.
-    public static let favoriteTint = Color(
+    /// Canonical Spotify Green constant (`#1ED760`).
+    public static let brandGreen = Color(red: 30.0 / 255.0, green: 215.0 / 255.0, blue: 96.0 / 255.0)
+
+    /// Spotify Green border/solid variant (`#1DB954`).
+    public static let brandGreenBorder = Color(red: 29.0 / 255.0, green: 185.0 / 255.0, blue: 84.0 / 255.0)
+
+    /// Heart / favorite badge tint (`#1ED760` dark / `#117A37` light).
+    public static let favoriteTint = primaryAccent
+
+    // MARK: - Navigation & Chrome
+
+    /// Bottom tab bar backdrop (`#121212` dark / `#FAFAFA` light).
+    public static let tabBarBackground = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.569, green: 0.745, blue: 1.000, alpha: 1.0)
-                : UIColor(red: 0.184, green: 0.314, blue: 0.494, alpha: 1.0)
+                ? UIColor(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 18.0 / 255.0, alpha: 0.96)
+                : UIColor(red: 250.0 / 255.0, green: 250.0 / 255.0, blue: 250.0 / 255.0, alpha: 0.98)
         }
     )
 
-    /// Circular play overlay background on album artwork.
+    /// Selected tab icon pill highlight (`#272727` dark / `#E3F5EA` light).
+    public static let tabSelectedPill = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 39.0 / 255.0, green: 39.0 / 255.0, blue: 39.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 227.0 / 255.0, green: 245.0 / 255.0, blue: 234.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    /// Selected tab icon foreground (`#1ED760` dark / `#0D692F` light).
+    public static let tabSelectedForeground = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 30.0 / 255.0, green: 215.0 / 255.0, blue: 96.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 13.0 / 255.0, green: 105.0 / 255.0, blue: 47.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    /// Circular play overlay background on album artwork (`#1F1F1F` dark / `#FFFFFF` light).
     public static let playBadgeBackground = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 0.86)
-                : UIColor(red: 0.95, green: 0.96, blue: 0.98, alpha: 0.90)
+                ? UIColor(red: 31.0 / 255.0, green: 31.0 / 255.0, blue: 31.0 / 255.0, alpha: 0.90)
+                : UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 0.92)
         }
     )
 
-    /// Default mini-player dusty-tint fallback when no artwork is extracted.
+    /// Default mini-player fallback tint when no artwork is extracted (`#252525` dark / `#EFEFEF` light).
     public static let miniPlayerFallbackTint = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.16, green: 0.18, blue: 0.24, alpha: 1.0)
-                : UIColor(red: 0.89, green: 0.85, blue: 0.88, alpha: 1.0)
+                ? UIColor(red: 37.0 / 255.0, green: 37.0 / 255.0, blue: 37.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 239.0 / 255.0, green: 239.0 / 255.0, blue: 239.0 / 255.0, alpha: 1.0)
         }
     )
+
+    // MARK: - Typography & Borders
+
+    /// Primary text (`#FFFFFF` dark / `#121212` light).
+    public static let textPrimary = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white
+                : UIColor(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 18.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    /// Bright secondary text (`#CBCBCB` dark / `#404040` light).
+    public static let textSubtle = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 203.0 / 255.0, green: 203.0 / 255.0, blue: 203.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 64.0 / 255.0, green: 64.0 / 255.0, blue: 64.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    /// Muted silver secondary text (`#B3B3B3` dark / `#595959` light).
+    public static let textSecondary = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 179.0 / 255.0, green: 179.0 / 255.0, blue: 179.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 89.0 / 255.0, green: 89.0 / 255.0, blue: 89.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    /// Subtle control border (`#4D4D4D` dark / `#CCCCCC` light).
+    public static let borderSubtle = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 77.0 / 255.0, green: 77.0 / 255.0, blue: 77.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 204.0 / 255.0, green: 204.0 / 255.0, blue: 204.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    /// Outlined button / search focus border (`#7C7C7C` dark / `#8C8C8C` light).
+    public static let borderOutlined = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 124.0 / 255.0, green: 124.0 / 255.0, blue: 124.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 140.0 / 255.0, green: 140.0 / 255.0, blue: 140.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    // MARK: - Semantic & Brand Icon Tokens
+
+    /// Semantic negative red / Settings gear accent (`#F3727F` dark / `#D94B43` light).
+    public static let settingsAccent = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 243.0 / 255.0, green: 114.0 / 255.0, blue: 127.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 217.0 / 255.0, green: 75.0 / 255.0, blue: 67.0 / 255.0, alpha: 1.0)
+        }
+    )
+
+    /// Semantic error / destructive red (`#F3727F`).
+    public static let semanticNegative = Color(red: 243.0 / 255.0, green: 114.0 / 255.0, blue: 127.0 / 255.0)
+
+    /// Semantic warning orange (`#FFA42B`).
+    public static let semanticWarning = Color(red: 255.0 / 255.0, green: 164.0 / 255.0, blue: 43.0 / 255.0)
+
+    /// Semantic announcement / info blue (`#539DF5`).
+    public static let semanticAnnouncement = Color(red: 83.0 / 255.0, green: 157.0 / 255.0, blue: 245.0 / 255.0)
+
+    /// Minimalist off-white cream canvas matching the Olein Player panda AppIcon (`#F6F2E9`).
+    public static let iconCreamBackground = Color(red: 246.0 / 255.0, green: 242.0 / 255.0, blue: 233.0 / 255.0)
+
+    /// Heavy elevation shadow (`rgba(0,0,0,0.50)`) for dialogs, Mini-Player, and sheets.
+    public static let heavyShadowColor = Color.black.opacity(0.50)
+
+    /// Medium elevation shadow (`rgba(0,0,0,0.30)`) for elevated cards and menus.
+    public static let mediumShadowColor = Color.black.opacity(0.30)
 }
 
-/// Shared corner-radius tokens for Olien Player.
+/// Shared corner-radius tokens for Olein Player (matching Spotify geometry in `DESIGN.md`).
 public enum OlienRadius {
-    public static let small: CGFloat = 10
-    public static let tile: CGFloat = 14
-    public static let card: CGFloat = 16
-    public static let pill: CGFloat = 22
-    public static let sheet: CGFloat = 28
+    public static let minimal: CGFloat = 2
+    public static let subtle: CGFloat = 4
+    public static let small: CGFloat = 6
+    public static let tile: CGFloat = 8
+    public static let card: CGFloat = 8
+    public static let comfortable: CGFloat = 8
+    public static let sheet: CGFloat = 20
+    public static let largePill: CGFloat = 500
+    public static let pill: CGFloat = 9999
+    public static let circle: CGFloat = 9999
 }
 
-/// Friendly Olien Player panda emblem.
-/// Prefers an asset named `OlienLogo` if bundled; otherwise renders a clean vector panda badge.
+/// Minimalist Olein Player panda emblem.
+/// Prefers bundled `LaunchLogo` (or legacy `OlienLogo`) asset; otherwise renders a clean
+/// cream-background (`#F6F2E9`) minimalist panda head matching `DESIGN.md`.
 public struct OlienPandaLogo: View {
     public var size: CGFloat
 
@@ -155,104 +238,93 @@ public struct OlienPandaLogo: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
         } else {
             Canvas { context, canvasSize in
                 let w = canvasSize.width
                 let h = canvasSize.height
-                let ink = Color(red: 0.11, green: 0.13, blue: 0.17)
-                let cheek = Color(red: 0.96, green: 0.62, blue: 0.66).opacity(0.65)
-                let headphone = Color(red: 0.85, green: 0.29, blue: 0.26)
+                let cream = Color(red: 246.0 / 255.0, green: 242.0 / 255.0, blue: 233.0 / 255.0)
+                let ink = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 24.0 / 255.0)
+                let greenAccent = Color(red: 30.0 / 255.0, green: 215.0 / 255.0, blue: 96.0 / 255.0)
 
-                // Soft circular badge
+                // Minimalist warm off-white cream square/badge background
                 let bgRect = CGRect(x: 0, y: 0, width: w, height: h)
-                context.fill(Path(ellipseIn: bgRect), with: .color(Color.white))
-
-                // Ears
-                let earSize = w * 0.28
                 context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.10, y: h * 0.10, width: earSize, height: earSize)),
+                    Path(roundedRect: bgRect, cornerRadius: w * 0.22, style: .continuous),
+                    with: .color(cream)
+                )
+
+                // Ears (balanced inside safe margins)
+                let earSize = w * 0.22
+                context.fill(
+                    Path(ellipseIn: CGRect(x: w * 0.16, y: h * 0.16, width: earSize, height: earSize)),
                     with: .color(ink)
                 )
                 context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.62, y: h * 0.10, width: earSize, height: earSize)),
+                    Path(ellipseIn: CGRect(x: w * 0.62, y: h * 0.16, width: earSize, height: earSize)),
                     with: .color(ink)
                 )
 
-                // Head outline / fill
-                let headRect = CGRect(x: w * 0.15, y: h * 0.22, width: w * 0.70, height: h * 0.64)
-                context.fill(Path(ellipseIn: headRect), with: .color(Color.white))
-                context.stroke(Path(ellipseIn: headRect), with: .color(ink.opacity(0.16)), lineWidth: max(1, w * 0.025))
+                // Head
+                let headRect = CGRect(x: w * 0.20, y: h * 0.25, width: w * 0.60, height: h * 0.56)
+                context.fill(Path(ellipseIn: headRect), with: .color(cream))
+                context.stroke(
+                    Path(ellipseIn: headRect),
+                    with: .color(ink),
+                    lineWidth: max(1.2, w * 0.032)
+                )
 
-                // Headphone band arc
+                // Minimalist headphone arc
                 var arc = Path()
                 arc.addArc(
-                    center: CGPoint(x: w * 0.50, y: h * 0.48),
-                    radius: w * 0.39,
-                    startAngle: .degrees(198),
-                    endAngle: .degrees(342),
+                    center: CGPoint(x: w * 0.50, y: h * 0.49),
+                    radius: w * 0.36,
+                    startAngle: .degrees(196),
+                    endAngle: .degrees(344),
                     clockwise: false
                 )
                 context.stroke(
                     arc,
-                    with: .color(headphone),
-                    style: StrokeStyle(lineWidth: max(2, w * 0.07), lineCap: .round)
+                    with: .color(ink),
+                    style: StrokeStyle(lineWidth: max(1.6, w * 0.048), lineCap: .round)
                 )
 
                 // Eye patches
                 context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.25, y: h * 0.40, width: w * 0.19, height: h * 0.22)),
+                    Path(ellipseIn: CGRect(x: w * 0.29, y: h * 0.43, width: w * 0.15, height: h * 0.17)),
                     with: .color(ink)
                 )
                 context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.56, y: h * 0.40, width: w * 0.19, height: h * 0.22)),
+                    Path(ellipseIn: CGRect(x: w * 0.56, y: h * 0.43, width: w * 0.15, height: h * 0.17)),
                     with: .color(ink)
                 )
 
                 // Eye highlights
-                let eyeDot = w * 0.068
+                let eyeDot = w * 0.052
                 context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.31, y: h * 0.455, width: eyeDot, height: eyeDot)),
-                    with: .color(Color.white)
+                    Path(ellipseIn: CGRect(x: w * 0.34, y: h * 0.47, width: eyeDot, height: eyeDot)),
+                    with: .color(cream)
                 )
                 context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.62, y: h * 0.455, width: eyeDot, height: eyeDot)),
-                    with: .color(Color.white)
-                )
-
-                // Cheeks
-                let cheekW = w * 0.12
-                let cheekH = h * 0.07
-                context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.22, y: h * 0.61, width: cheekW, height: cheekH)),
-                    with: .color(cheek)
-                )
-                context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.66, y: h * 0.61, width: cheekW, height: cheekH)),
-                    with: .color(cheek)
+                    Path(ellipseIn: CGRect(x: w * 0.61, y: h * 0.47, width: eyeDot, height: eyeDot)),
+                    with: .color(cream)
                 )
 
                 // Nose
                 context.fill(
-                    Path(ellipseIn: CGRect(x: w * 0.455, y: h * 0.58, width: w * 0.09, height: h * 0.065)),
+                    Path(ellipseIn: CGRect(x: w * 0.46, y: h * 0.59, width: w * 0.08, height: h * 0.055)),
                     with: .color(ink)
                 )
 
-                // Smile
-                var smile = Path()
-                smile.move(to: CGPoint(x: w * 0.43, y: h * 0.68))
-                smile.addQuadCurve(
-                    to: CGPoint(x: w * 0.57, y: h * 0.68),
-                    control: CGPoint(x: w * 0.50, y: h * 0.74)
-                )
-                context.stroke(
-                    smile,
-                    with: .color(ink),
-                    style: StrokeStyle(lineWidth: max(1, w * 0.028), lineCap: .round)
+                // Subtle Spotify-green accent dot on headband
+                let dot = w * 0.07
+                context.fill(
+                    Path(ellipseIn: CGRect(x: w * 0.81 - dot * 0.5, y: h * 0.41 - dot * 0.5, width: dot, height: dot)),
+                    with: .color(greenAccent)
                 )
             }
             .frame(width: size, height: size)
-            .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
+            .shadow(color: OlienPalette.mediumShadowColor, radius: 4, x: 0, y: 2)
         }
     }
 }

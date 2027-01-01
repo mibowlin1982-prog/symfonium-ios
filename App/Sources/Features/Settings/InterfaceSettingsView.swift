@@ -259,7 +259,7 @@ public struct InterfaceSettingsView: View {
         case "midnight": return "極夜藍"
         case "warm": return "暖陽紙感"
         case "minimal": return "極簡純白"
-        default: return "Olien 柔霧藍"
+        default: return "Olein 柔霧藍"
         }
     }
 }
@@ -348,7 +348,7 @@ private struct ThemeAppearanceSubView: View {
                                 Text("應用程式圖示")
                                     .font(.system(size: 16, weight: .medium))
                                     .foregroundStyle(SettingsPalette.primaryText)
-                                Text("卡通熊貓 (Olien Player 預設)")
+                                Text("極簡熊貓 (Olein Player 預設)")
                                     .font(.caption)
                                     .foregroundStyle(SettingsPalette.secondaryText)
                             }
@@ -530,7 +530,7 @@ private struct ThemePresetPickerSheet: View {
     @Binding var appearanceMode: String
 
     private let presets: [(id: String, name: String, desc: String, accent: String, mode: String, color: Color)] = [
-        ("default", "Olien 柔霧藍", "淺藍柔和卡片與圓角清單（預設）", "blueMist", "light", Color(red: 0.24, green: 0.42, blue: 0.62)),
+        ("default", "Olein 柔霧藍", "淺藍柔和卡片與圓角清單（預設）", "blueMist", "light", Color(red: 0.24, green: 0.42, blue: 0.62)),
         ("midnight", "極夜藍", "適合夜間聆聽的深藍護眼風格", "ocean", "dark", Color(red: 0.14, green: 0.42, blue: 0.56)),
         ("warm", "暖陽紙感", "柔和暖色調與舒適對比", "sunset", "light", Color(red: 0.72, green: 0.42, blue: 0.26)),
         ("minimal", "極簡森綠", "清新低干擾的音樂專注版面", "forest", "system", Color(red: 0.24, green: 0.50, blue: 0.36))
@@ -599,7 +599,7 @@ private struct ThemeCatalogSheet: View {
             ContentUnavailableView {
                 Label("內建風格目錄", systemImage: "swatchpalette")
             } description: {
-                Text("目前版本內建 4 套 Olien Player 主題風格，您可在「變更」立即套用。")
+                Text("目前版本內建 4 套 Olein Player 主題風格，您可在「變更」立即套用。")
             } actions: {
                 Button("套用預設柔霧藍") {
                     themeStyle = "default"

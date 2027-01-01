@@ -205,10 +205,11 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 /// callback session so `clientData` is never freed before `AudioFileClose`.
 /// - During header probing: caches up to 32 disjoint 64 KB segments (2 MB max) so MP4/M4A
 ///   `moov` and ID3v1/ID3v2 jumps complete in ~2 HTTP requests instead of 10+.
-/// - Always (even after probing finishes): keeps a 256 KB rolling history window so MP3
-///   parsers that re-read the previous 4-byte frame header (`req=1027 -> backward seek -> req=4`)
-///   hit RAM instantaneously without wiping `RingBuffer` or firing duplicate HTTP requests!
-private final class RemoteReadContext: @unchecked Sendable {
+/// - Always (even after probing finishes): keeps a 512 KB rolling history window and serves
+///   contiguous partial cached prefixes so overlapping MP3 sliding-window reads and backward
+///   4-byte frame header re-reads hit RAM instantaneously without wiping `RingBuffer` or firing
+///   duplicate HTTP requests!
+final class RemoteReadContext: @unchecked Sendable {
     struct CachedSegment {
         let offset: Int64
         let data: Data
@@ -219,7 +220,7 @@ private final class RemoteReadContext: @unchecked Sendable {
     let probeBlockSize = 64 * 1024
     let maxCachedBytes = 2 * 1024 * 1024
     let maxSegments = 32
-    let recentWindowLimit = 256 * 1024
+    let recentWindowLimit = 512 * 1024
     private let lock = NSLock()
     private var segments: [CachedSegment] = []
     private var totalCachedBytes = 0
@@ -252,29 +253,49 @@ private final class RemoteReadContext: @unchecked Sendable {
         return logCount
     }
 
-    func readFromCache(position: Int64, length: Int, into dst: UnsafeMutablePointer<UInt8>) -> Bool {
-        guard position >= 0, length > 0 else { return false }
-        let reqEnd = position + Int64(length)
+    /// Copies the longest contiguous cached prefix starting at `position` (stitching across
+    /// the rolling history window and header probe segments) up to `maxLength` bytes.
+    /// Returns the number of contiguous bytes copied into `dst`.
+    func readCachedPrefix(position: Int64, maxLength: Int, into dst: UnsafeMutablePointer<UInt8>) -> Int {
+        guard position >= 0, maxLength > 0 else { return 0 }
         lock.lock()
         defer { lock.unlock() }
-        // 1. Check rolling history window first (covers MP3 backward 4-byte frame header re-reads).
-        let recentEnd = recentOffset + Int64(recentData.count)
-        if !recentData.isEmpty && position >= recentOffset && reqEnd <= recentEnd {
-            let relStart = Int(position - recentOffset)
-            let startIdx = recentData.startIndex + relStart
-            recentData[startIdx..<(startIdx + length)].copyBytes(to: dst, count: length)
-            return true
-        }
-        // 2. Check disjoint header probe segments (most recent first).
-        for seg in segments.reversed() {
-            if position >= seg.offset && reqEnd <= seg.endOffset {
-                let relStart = Int(position - seg.offset)
-                let startIdx = seg.data.startIndex + relStart
-                seg.data[startIdx..<(startIdx + length)].copyBytes(to: dst, count: length)
-                return true
+        var copied = 0
+        while copied < maxLength {
+            let curPos = position + Int64(copied)
+            let remaining = maxLength - copied
+            var step = 0
+
+            // 1. Check rolling history window first (covers MP3 sliding-window & backward header re-reads).
+            let recentEnd = recentOffset + Int64(recentData.count)
+            if !recentData.isEmpty && curPos >= recentOffset && curPos < recentEnd {
+                let avail = Int(min(Int64(remaining), recentEnd - curPos))
+                let relStart = Int(curPos - recentOffset)
+                let startIdx = recentData.startIndex + relStart
+                recentData[startIdx..<(startIdx + avail)].copyBytes(to: dst.advanced(by: copied), count: avail)
+                step = avail
+            } else {
+                // 2. Check disjoint header probe segments (most recent first).
+                for seg in segments.reversed() where curPos >= seg.offset && curPos < seg.endOffset {
+                    let avail = Int(min(Int64(remaining), seg.endOffset - curPos))
+                    let relStart = Int(curPos - seg.offset)
+                    let startIdx = seg.data.startIndex + relStart
+                    seg.data[startIdx..<(startIdx + avail)].copyBytes(to: dst.advanced(by: copied), count: avail)
+                    step = avail
+                    break
+                }
             }
+
+            if step == 0 {
+                break
+            }
+            copied += step
         }
-        return false
+        return copied
+    }
+
+    func readFromCache(position: Int64, length: Int, into dst: UnsafeMutablePointer<UInt8>) -> Bool {
+        readCachedPrefix(position: position, maxLength: length, into: dst) == length
     }
 
     func recordRecentRead(at offset: Int64, bytes: UnsafePointer<UInt8>, count: Int) {
@@ -301,9 +322,16 @@ private final class RemoteReadContext: @unchecked Sendable {
                     recentData.append(bytes.advanced(by: skip), count: addCount)
                 }
             }
-        } else if incomingEnd <= recentEnd && offset >= recentOffset {
-            // Already completely inside rolling window.
-            return
+        } else if offset < recentOffset && incomingEnd >= recentOffset {
+            // Overlapping backward read — prepend incoming bytes while keeping newer cached tail.
+            var merged = Data(bytes: bytes, count: count)
+            if recentEnd > incomingEnd {
+                let keepRelStart = Int(incomingEnd - recentOffset)
+                let keepStartIdx = recentData.startIndex + keepRelStart
+                merged.append(recentData[keepStartIdx..<recentData.endIndex])
+            }
+            recentOffset = offset
+            recentData = merged
         } else {
             // Disjoint jump — reset rolling window to this new region.
             if count > recentWindowLimit {
@@ -317,7 +345,7 @@ private final class RemoteReadContext: @unchecked Sendable {
         }
         if recentData.count > recentWindowLimit {
             let trim = recentData.count - recentWindowLimit
-            recentData.removeFirst(trim)
+            recentData = Data(recentData.dropFirst(trim))
             recentOffset += Int64(trim)
         }
     }
@@ -427,12 +455,6 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
 
             let dst = buffer.assumingMemoryBound(to: UInt8.self)
 
-            // Serve header probes from the in-memory segment cache once loaded.
-            if context.readFromCache(position: position, length: clampedRequest, into: dst) {
-                actualCount.pointee = UInt32(clampedRequest)
-                return noErr
-            }
-
             // During header probing, fetch a full 64 KB block into the segment cache on cache miss
             // so adjacent 8-byte MP4 box probes hit RAM instead of making 10+ HTTP round-trips.
             let shouldPrefetchBlock = context.isHeaderProbeActive() && clampedRequest < context.probeBlockSize
@@ -459,9 +481,21 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
             }
             defer { allocatedScratch?.deallocate() }
 
+            // Serve any contiguous cached prefix directly from RAM (including full hits AND
+            // overlapping MP3 sliding-window reads where only the trailing bytes need to come
+            // sequentially from `source` without triggering a backward seek / HTTP restart!).
+            let prefixHit = context.readCachedPrefix(position: position, maxLength: targetReadLength, into: scratch)
+            if prefixHit >= clampedRequest {
+                if allocatedScratch != nil {
+                    dst.update(from: scratch, count: clampedRequest)
+                }
+                actualCount.pointee = UInt32(clampedRequest)
+                return noErr
+            }
+
             // Loop until ALL requested bytes are delivered (or true EOF).
             // Returning fewer bytes than requested causes AudioFileOpenWithCallbacks to fail with 'dta?'.
-            var totalCopied = 0
+            var totalCopied = prefixHit
 
             while totalCopied < targetReadLength {
                 let curPos = position + Int64(totalCopied)
@@ -522,8 +556,8 @@ final class RemoteStreamTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
                 totalCopied += copyCount
             }
 
-            if totalCopied > 0 {
-                // Always record into the rolling 256 KB backward-seek window (prevents MP3 frame re-read storms).
+            if totalCopied > prefixHit {
+                // Always record into the rolling 512 KB backward-seek window (prevents MP3 frame re-read storms).
                 context.recordRecentRead(at: position, bytes: UnsafePointer(scratch), count: totalCopied)
                 if context.isHeaderProbeActive() {
                     context.storeSegment(at: position, bytes: UnsafePointer(scratch), count: totalCopied)
@@ -1162,10 +1196,23 @@ public final class AudioPlayerEngine {
                     }
                     return
                 }
+                let isCompressedStream: Bool = {
+                    let ext = (item.track.filePath as NSString).pathExtension.lowercased()
+                    let fmt = item.track.audioFormat.lowercased()
+                    let key = ext.isEmpty ? fmt : ext
+                    return ["mp3", "m4a", "aac", "ogg", "opus", "wma"].contains(key)
+                }()
+                let streamConfig = BufferedRemoteInputSource.Configuration(
+                    windowSize: isCompressedStream ? 6 * 1024 * 1024 : 8 * 1024 * 1024,
+                    chunkSize: 512 * 1024,
+                    lowWaterMark: isCompressedStream ? 4 * 1024 * 1024 : 5 * 1024 * 1024,
+                    backwardHistorySize: 512 * 1024
+                )
                 let source = BufferedRemoteInputSource(
                     track: item.track,
                     provider: provider,
-                    offlineCacheManager: offlineCacheManager
+                    offlineCacheManager: offlineCacheManager,
+                    configuration: streamConfig
                 )
                 AppLogger.shared.step("AudioEngine", "Step 3: opening BufferedRemoteInputSource")
                 try await source.open()

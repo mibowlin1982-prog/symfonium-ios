@@ -234,7 +234,7 @@ public struct FilterChipsBar: View {
     }
 }
 
-/// Capsule chip button styled for Olien Player.
+/// Capsule chip button styled for Olein Player.
 struct FilterChipButton: View {
     let title: String
     let systemImage: String

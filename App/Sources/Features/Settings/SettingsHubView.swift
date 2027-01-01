@@ -194,7 +194,7 @@ public struct SettingsHubView: View {
                         } label: {
                             SettingsNavRowLabel(
                                 icon: "info.circle",
-                                title: "關於 Olien Player",
+                                title: "關於 Olein Player",
                                 isLast: true
                             )
                         }
@@ -240,7 +240,7 @@ public struct SettingsHubView: View {
             }
             .sheet(isPresented: $showHelp) {
                 SettingsHelpSheet(
-                    title: "Olien Player 幫助",
+                    title: "Olein Player 幫助",
                     items: [
                         ("快速開始", "前往「雜項 → 管理媒體源 → + 加入媒體源」，選擇 Synology NAS（預設 HTTPS 5006、資料夾 /music）並輸入帳號密碼即可開始掃描。"),
                         ("自簽憑證無法連線", "若 Synology DSM 使用自簽 HTTPS 憑證，請在編輯頁面開啟「信任自簽憑證」，按「測試連線」後核對並信任 SHA-256 指紋。"),

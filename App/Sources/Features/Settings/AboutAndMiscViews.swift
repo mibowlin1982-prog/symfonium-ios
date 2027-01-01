@@ -21,7 +21,7 @@ public struct CarPlaySettingsView: View {
                     Image(systemName: "car.fill")
                         .font(.title3)
                         .foregroundStyle(SettingsPalette.primaryAccent)
-                    Text("Olien Player 採用 Apple CarPlay 音訊範本。側載版本預設不含 CarPlay 權限，需使用啟用 CarPlay Entitlement 之描述檔建置。")
+                    Text("Olein Player 採用 Apple CarPlay 音訊範本。側載版本預設不含 CarPlay 權限，需使用啟用 CarPlay Entitlement 之描述檔建置。")
                         .font(.footnote)
                         .foregroundStyle(SettingsPalette.primaryText)
                 }
@@ -176,7 +176,7 @@ public struct AdvancedSettingsView: View {
                 for key in SettingsKeys.exportableKeys {
                     UserDefaults.standard.removeObject(forKey: key)
                 }
-                resetMessage = "已還原為 Olien Player 預設設定。"
+                resetMessage = "已還原為 Olein Player 預設設定。"
             }
             Button("取消", role: .cancel) {}
         }
@@ -245,10 +245,10 @@ public struct ChangelogView: View {
 
     private let entries: [(version: String, date: String, notes: [String])] = [
         (
-            "1.1.0 — Olien Player",
+            "1.1.0 — Olein Player",
             "2026-12",
             [
-                "全面更名為 Olien Player，新增卡通熊貓應用程式圖示。",
+                "全面更名為 Olein Player，新增極簡熊貓應用程式圖示。",
                 "修正 iPhone 17 Pro (402×874) 全螢幕安全區域與啟動畫面配置。",
                 "全新設定中心、管理媒體源、WebDAV/SMB/FTP 遠端資料夾瀏覽與自簽憑證 SHA-256 釘選確認。",
                 "端對端串流播放管線修復：自動檔案型別提示、背景音訊、即時掃描進度與離線快取。"
@@ -302,7 +302,7 @@ public struct ChangelogView: View {
     }
 }
 
-// MARK: - 關於 Olien Player
+// MARK: - 關於 Olein Player
 
 public struct AboutOlienView: View {
     public init() {}
@@ -326,7 +326,7 @@ public struct AboutOlienView: View {
                             .foregroundStyle(SettingsPalette.primaryAccent)
                     }
 
-                    Text("Olien Player")
+                    Text("Olein Player")
                         .font(.system(size: 28, weight: .bold))
                         .foregroundStyle(SettingsPalette.primaryText)
 
@@ -379,7 +379,7 @@ public struct AboutOlienView: View {
                     SettingsRowContainer(isFirst: true, isLast: true) {
                         HStack(alignment: .top, spacing: 12) {
                             SettingsLeadingIcon("lock.shield")
-                            Text("Olien Player 不收集任何遙測資料。所有伺服器帳號與密碼僅儲存於 iOS Keychain（ThisDeviceOnly），不會寫入資料庫或備份檔案。")
+                            Text("Olein Player 不收集任何遙測資料。所有伺服器帳號與密碼僅儲存於 iOS Keychain（ThisDeviceOnly），不會寫入資料庫或備份檔案。")
                                 .font(.footnote)
                                 .foregroundStyle(SettingsPalette.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true)

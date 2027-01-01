@@ -7,8 +7,9 @@ import MediaPlayer
 import UIKit
 
 /// Bridges `CPNowPlayingTemplate.shared`, `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`,
-/// and `AudioPlayerEngine` for CarPlay, including Up Next queue presentation and
-/// Synology DS223 waking / offline fallback handling.
+/// and `AudioPlayerEngine` for CarPlay, including Spotify-style playback mode controls
+/// (Shuffle, Repeat Off/All/One, Favorite), Up Next queue presentation, and Synology DS223
+/// waking / offline fallback handling.
 @MainActor
 public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserver {
     private let database: AppDatabase?
@@ -18,8 +19,17 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
 
     private weak var interfaceController: CPInterfaceController?
     private var stateObservationTask: Task<Void, Never>?
+
     private var lastSyncedTrackID: UUID?
     private var lastSyncedState: PlaybackState?
+    private var lastSyncedShuffle: Bool?
+    private var lastSyncedRepeat: RepeatMode?
+    private var lastSyncedFavorite: Bool?
+
+    private var shuffleButton: CPNowPlayingShuffleButton?
+    private var repeatButton: CPNowPlayingRepeatButton?
+    private var isPlaybackModeCommandsRegistered = false
+    nonisolated(unsafe) private var playbackModeCommandTokens: [(MPRemoteCommand, Any)] = []
 
     public init(
         database: AppDatabase?,
@@ -36,29 +46,46 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
 
     deinit {
         stateObservationTask?.cancel()
+        for (command, token) in playbackModeCommandTokens {
+            command.removeTarget(token)
+        }
     }
 
     // MARK: - Lifecycle
 
-    /// Configures `CPNowPlayingTemplate.shared`, registers as observer, ensures remote commands
-    /// are active, and starts observing playback state for artwork/offline updates.
+    /// Configures `CPNowPlayingTemplate.shared`, registers observer and remote commands
+    /// (including Shuffle / Repeat), sets Spotify-style Now Playing buttons, and begins
+    /// bidirectional state observation.
     public func attach(to interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
 
         let nowPlaying = CPNowPlayingTemplate.shared
         nowPlaying.isUpNextButtonEnabled = true
+        nowPlaying.upNextTitle = "待播清單"
         nowPlaying.isAlbumArtistButtonEnabled = true
         nowPlaying.add(self)
 
         playerEngine?.nowPlayingBridge.registerRemoteCommands()
+        registerPlaybackModeRemoteCommands()
+        configureNowPlayingButtons()
+        syncPlaybackModesNow()
         startObservingPlayerState()
     }
 
-    /// Removes `CPNowPlayingTemplateObserver` and stops state observation.
+    /// Removes `CPNowPlayingTemplateObserver`, unregisters CarPlay playback-mode remote commands,
+    /// and stops state observation.
     public func detach() {
         stateObservationTask?.cancel()
         stateObservationTask = nil
+        unregisterPlaybackModeRemoteCommands()
         CPNowPlayingTemplate.shared.remove(self)
+        shuffleButton = nil
+        repeatButton = nil
+        lastSyncedTrackID = nil
+        lastSyncedState = nil
+        lastSyncedShuffle = nil
+        lastSyncedRepeat = nil
+        lastSyncedFavorite = nil
         interfaceController = nil
     }
 
@@ -68,32 +95,234 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
         if interfaceController.topTemplate === CPNowPlayingTemplate.shared {
             return
         }
-        try? await interfaceController.pushTemplate(CPNowPlayingTemplate.shared, animated: true)
+        _ = try? await interfaceController.pushTemplate(CPNowPlayingTemplate.shared, animated: true)
+    }
+
+    /// Immediately synchronizes `MPRemoteCommandCenter` shuffle/repeat state and custom
+    /// favorite button state with `AudioPlayerEngine` / `PlaybackQueue`.
+    public func syncPlaybackModesNow() {
+        guard let playerEngine else { return }
+        let isShuffled = playerEngine.queue.isShuffled
+        let repeatMode = playerEngine.queue.repeatMode
+        let isFavorite = playerEngine.currentTrack?.isFavorite ?? false
+
+        applyRemotePlaybackModes(isShuffled: isShuffled, repeatMode: repeatMode)
+        if lastSyncedFavorite != isFavorite {
+            updateFavoriteButtonAppearance(isFavorite: isFavorite)
+        }
+
+        lastSyncedShuffle = isShuffled
+        lastSyncedRepeat = repeatMode
+        lastSyncedFavorite = isFavorite
+    }
+
+    // MARK: - Spotify-Style Now Playing Buttons
+
+    private func configureNowPlayingButtons() {
+        let shuffle = CPNowPlayingShuffleButton { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.toggleShuffleMode()
+            }
+        }
+        let repeatBtn = CPNowPlayingRepeatButton { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.cycleRepeatMode()
+            }
+        }
+        self.shuffleButton = shuffle
+        self.repeatButton = repeatBtn
+
+        let isFavorite = playerEngine?.currentTrack?.isFavorite ?? false
+        let favoriteBtn = makeFavoriteButton(isFavorite: isFavorite)
+        CPNowPlayingTemplate.shared.updateNowPlayingButtons([shuffle, repeatBtn, favoriteBtn])
+        lastSyncedFavorite = isFavorite
+    }
+
+    private func makeFavoriteButton(isFavorite: Bool) -> CPNowPlayingImageButton {
+        let symbolName = isFavorite ? "heart.fill" : "heart"
+        let image = UIImage(systemName: symbolName) ?? UIImage()
+        let button = CPNowPlayingImageButton(image: image) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.toggleFavoriteForCurrentTrack()
+            }
+        }
+        button.isSelected = isFavorite
+        button.isEnabled = (playerEngine?.currentTrack != nil)
+        return button
+    }
+
+    private func updateFavoriteButtonAppearance(isFavorite: Bool) {
+        guard let shuffle = shuffleButton, let repeatBtn = repeatButton else {
+            configureNowPlayingButtons()
+            return
+        }
+        let favoriteBtn = makeFavoriteButton(isFavorite: isFavorite)
+        CPNowPlayingTemplate.shared.updateNowPlayingButtons([shuffle, repeatBtn, favoriteBtn])
+    }
+
+    private func toggleShuffleMode() {
+        guard let playerEngine else { return }
+        let enabled = playerEngine.queue.toggleShuffle()
+        applyRemotePlaybackModes(isShuffled: enabled, repeatMode: playerEngine.queue.repeatMode)
+        lastSyncedShuffle = enabled
+    }
+
+    private func cycleRepeatMode() {
+        guard let playerEngine else { return }
+        let nextMode = playerEngine.queue.cycleRepeatMode()
+        applyRemotePlaybackModes(isShuffled: playerEngine.queue.isShuffled, repeatMode: nextMode)
+        lastSyncedRepeat = nextMode
+    }
+
+    private func toggleFavoriteForCurrentTrack() async {
+        guard let playerEngine, let track = playerEngine.currentTrack, let database else { return }
+        let nextValue = !track.isFavorite
+        let trackID = track.id.uuidString
+        do {
+            try await database.dbWriter.write { db in
+                try db.execute(
+                    sql: "UPDATE tracks SET is_favorite = ? WHERE id = ?",
+                    arguments: [nextValue, trackID]
+                )
+            }
+            playerEngine.updateCurrentTrackFavorite(nextValue, trackID: track.id)
+            updateFavoriteButtonAppearance(isFavorite: nextValue)
+            lastSyncedFavorite = nextValue
+        } catch {
+            // Leave playback uninterrupted if favorite persistence fails.
+        }
+    }
+
+    // MARK: - MPRemoteCommandCenter Shuffle / Repeat Sync
+
+    private func registerPlaybackModeRemoteCommands() {
+        guard !isPlaybackModeCommandsRegistered else { return }
+        isPlaybackModeCommandsRegistered = true
+
+        let center = MPRemoteCommandCenter.shared()
+
+        let shuffleToken = Self.addRemoteTarget(to: center.changeShuffleModeCommand) { [weak self] event in
+            guard let shuffleEvent = event as? MPChangeShuffleModeCommandEvent else {
+                return .commandFailed
+            }
+            let enableShuffle = (shuffleEvent.shuffleType != .off)
+            Task { @MainActor [weak self] in
+                guard let self, let playerEngine = self.playerEngine else { return }
+                playerEngine.queue.setShuffled(enableShuffle)
+                self.applyRemotePlaybackModes(
+                    isShuffled: playerEngine.queue.isShuffled,
+                    repeatMode: playerEngine.queue.repeatMode
+                )
+                self.lastSyncedShuffle = playerEngine.queue.isShuffled
+            }
+            return .success
+        }
+        center.changeShuffleModeCommand.isEnabled = true
+        playbackModeCommandTokens.append((center.changeShuffleModeCommand, shuffleToken))
+
+        let repeatToken = Self.addRemoteTarget(to: center.changeRepeatModeCommand) { [weak self] event in
+            guard let repeatEvent = event as? MPChangeRepeatModeCommandEvent else {
+                return .commandFailed
+            }
+            let mode: RepeatMode
+            switch repeatEvent.repeatType {
+            case .off:
+                mode = .off
+            case .all:
+                mode = .all
+            case .one:
+                mode = .one
+            @unknown default:
+                mode = .off
+            }
+            Task { @MainActor [weak self] in
+                guard let self, let playerEngine = self.playerEngine else { return }
+                playerEngine.queue.setRepeatMode(mode)
+                self.applyRemotePlaybackModes(
+                    isShuffled: playerEngine.queue.isShuffled,
+                    repeatMode: playerEngine.queue.repeatMode
+                )
+                self.lastSyncedRepeat = playerEngine.queue.repeatMode
+            }
+            return .success
+        }
+        center.changeRepeatModeCommand.isEnabled = true
+        playbackModeCommandTokens.append((center.changeRepeatModeCommand, repeatToken))
+    }
+
+    private func unregisterPlaybackModeRemoteCommands() {
+        for (command, token) in playbackModeCommandTokens {
+            command.removeTarget(token)
+        }
+        playbackModeCommandTokens.removeAll()
+        isPlaybackModeCommandsRegistered = false
+    }
+
+    private func applyRemotePlaybackModes(isShuffled: Bool, repeatMode: RepeatMode) {
+        let center = MPRemoteCommandCenter.shared()
+        center.changeShuffleModeCommand.isEnabled = true
+        center.changeShuffleModeCommand.currentShuffleType = isShuffled ? .items : .off
+
+        center.changeRepeatModeCommand.isEnabled = true
+        switch repeatMode {
+        case .off:
+            center.changeRepeatModeCommand.currentRepeatType = .off
+        case .all:
+            center.changeRepeatModeCommand.currentRepeatType = .all
+        case .one:
+            center.changeRepeatModeCommand.currentRepeatType = .one
+        }
+    }
+
+    nonisolated private static func addRemoteTarget(
+        to command: MPRemoteCommand,
+        handler: @escaping @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus
+    ) -> Any {
+        command.addTarget(handler: handler)
     }
 
     // MARK: - CPNowPlayingTemplateObserver
 
     nonisolated public func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
         Task { @MainActor [weak self] in
-            self?.handleUpNextButtonTapped()
+            self?.presentUpNextTemplate()
         }
     }
 
-    private func handleUpNextButtonTapped() {
+    /// Pushes the Up Next queue template (`待播清單`) onto CarPlay.
+    public func presentUpNextTemplate() {
         guard let interfaceController, let playerEngine else { return }
-        let queueItems = Array(playerEngine.queue.items.prefix(CPListTemplate.maximumItemCount))
+        let maxItems = max(1, CPListTemplate.maximumItemCount)
+        let allItems = playerEngine.queue.items
         let currentIndex = playerEngine.queue.currentIndex
 
-        let listItems: [CPListItem] = queueItems.enumerated().map { index, queueItem in
+        // Center the visible window around the currently playing item when queue > maximumItemCount.
+        let windowStart: Int
+        if allItems.count > maxItems, let currentIndex {
+            let preferredStart = max(0, currentIndex - 3)
+            windowStart = min(preferredStart, allItems.count - maxItems)
+        } else {
+            windowStart = 0
+        }
+        let windowEnd = min(allItems.count, windowStart + maxItems)
+        let visibleSlice = Array(allItems[windowStart..<windowEnd])
+
+        let listItems: [CPListItem] = visibleSlice.enumerated().map { offset, queueItem in
+            let absoluteIndex = windowStart + offset
             let track = queueItem.track
             let detail = track.albumTitle.map { "\(track.artistName) • \($0)" } ?? track.artistName
             let item = CPListItem(text: track.title, detailText: detail)
-            item.isPlaying = (index == currentIndex)
-            loadThumbnail(albumHash: track.artworkHash, into: item)
+            item.isPlaying = (absoluteIndex == currentIndex)
+            CarPlayMediaHelpers.loadThumbnail(
+                albumHash: track.artworkHash,
+                artworkCache: artworkCache,
+                placeholderSystemName: "music.note",
+                into: item
+            )
             item.handler = { [weak playerEngine, weak interfaceController] _, completion in
                 Task { @MainActor in
-                    let tracks = queueItems.map(\.track)
-                    await playerEngine?.play(tracks: tracks, startIndex: index)
+                    let tracks = allItems.map(\.track)
+                    await playerEngine?.play(tracks: tracks, startIndex: absoluteIndex)
                     _ = try? await interfaceController?.popTemplate(animated: true)
                     completion()
                 }
@@ -102,10 +331,11 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
         }
 
         let upNextTemplate = CPListTemplate(
-            title: "Up Next",
-            sections: [CPListSection(items: listItems)]
+            title: "待播清單",
+            sections: listItems.isEmpty ? [] : [CPListSection(items: listItems)]
         )
-        upNextTemplate.emptyViewTitleVariants = ["Queue Empty"]
+        upNextTemplate.emptyViewTitleVariants = ["待播清單是空的"]
+        upNextTemplate.emptyViewSubtitleVariants = ["選擇專輯、播放清單或歌手開始播放"]
         interfaceController.pushTemplate(upNextTemplate, animated: true, completion: nil)
     }
 
@@ -121,6 +351,7 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
               let currentTrack = playerEngine?.currentTrack else {
             return
         }
+        let maxItems = max(1, CPListTemplate.maximumItemCount)
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -135,7 +366,7 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
                                 ORDER BY COALESCE(disc_number, 1) ASC, COALESCE(track_number, 0) ASC
                                 LIMIT ?
                                 """,
-                            arguments: [albumID.uuidString, CPListTemplate.maximumItemCount]
+                            arguments: [albumID.uuidString, maxItems]
                         )
                     } else {
                         return try Track.fetchAll(
@@ -146,7 +377,7 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
                                 ORDER BY title COLLATE NOCASE ASC
                                 LIMIT ?
                                 """,
-                            arguments: [currentTrack.artistName, CPListTemplate.maximumItemCount]
+                            arguments: [currentTrack.artistName, maxItems]
                         )
                     }
                 }
@@ -154,7 +385,12 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
                 let listItems = tracks.enumerated().map { index, track in
                     let item = CPListItem(text: track.title, detailText: track.artistName)
                     item.isPlaying = (track.id == currentTrack.id)
-                    self.loadThumbnail(albumHash: track.artworkHash, into: item)
+                    CarPlayMediaHelpers.loadThumbnail(
+                        albumHash: track.artworkHash,
+                        artworkCache: self.artworkCache,
+                        placeholderSystemName: "music.note",
+                        into: item
+                    )
                     item.handler = { [weak self] _, completion in
                         Task { @MainActor [weak self] in
                             await self?.playerEngine?.play(tracks: tracks, startIndex: index)
@@ -181,14 +417,16 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
     public func handlePlaybackFailure(message: String) async {
         guard let interfaceController else { return }
 
+        let maxItems = max(1, CPListTemplate.maximumItemCount)
         let offlineTracks = await CarPlayMediaHelpers.fetchOfflineTracks(
             database: database,
-            offlineCacheManager: offlineCacheManager
+            offlineCacheManager: offlineCacheManager,
+            limit: maxItems
         )
         var actions: [CPAlertAction] = []
 
         if !offlineTracks.isEmpty {
-            let playOfflineAction = CPAlertAction(title: "Play Offline", style: .default) { [weak self, weak interfaceController] _ in
+            let playOfflineAction = CPAlertAction(title: "播放離線快取", style: .default) { [weak self, weak interfaceController] _ in
                 Task { @MainActor [weak self] in
                     interfaceController?.dismissTemplate(animated: true, completion: nil)
                     await self?.playerEngine?.play(tracks: offlineTracks, startIndex: 0)
@@ -198,19 +436,19 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
             actions.append(playOfflineAction)
         }
 
-        let dismissAction = CPAlertAction(title: "Dismiss", style: .cancel) { [weak interfaceController] _ in
+        let dismissAction = CPAlertAction(title: "關閉", style: .cancel) { [weak interfaceController] _ in
             interfaceController?.dismissTemplate(animated: true, completion: nil)
         }
         actions.append(dismissAction)
 
         let title = offlineTracks.isEmpty
-            ? "NAS Unavailable"
-            : "NAS Unavailable — Offline Ready"
+            ? "NAS 暫時無法連線"
+            : "NAS 暫時無法連線 — 可播放離線快取"
         let alert = CPAlertTemplate(titleVariants: [title, message], actions: actions)
         interfaceController.presentTemplate(alert, animated: true, completion: nil)
     }
 
-    // MARK: - State & Artwork Synchronization
+    // MARK: - State, Artwork & Playback Mode Synchronization
 
     private func startObservingPlayerState() {
         stateObservationTask?.cancel()
@@ -219,6 +457,20 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
                 guard let self, let playerEngine = self.playerEngine else { return }
                 let track = playerEngine.currentTrack
                 let state = playerEngine.playbackState
+                let isShuffled = playerEngine.queue.isShuffled
+                let repeatMode = playerEngine.queue.repeatMode
+                let isFavorite = track?.isFavorite ?? false
+
+                if isShuffled != self.lastSyncedShuffle || repeatMode != self.lastSyncedRepeat {
+                    self.lastSyncedShuffle = isShuffled
+                    self.lastSyncedRepeat = repeatMode
+                    self.applyRemotePlaybackModes(isShuffled: isShuffled, repeatMode: repeatMode)
+                }
+
+                if track?.id != self.lastSyncedTrackID || isFavorite != self.lastSyncedFavorite {
+                    self.lastSyncedFavorite = isFavorite
+                    self.updateFavoriteButtonAppearance(isFavorite: isFavorite)
+                }
 
                 if track?.id != self.lastSyncedTrackID || state != self.lastSyncedState {
                     self.lastSyncedTrackID = track?.id
@@ -239,7 +491,7 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
         let rate: Double
         switch state {
         case .playing:
-            rate = 1.0
+            rate = Double(engine.playbackRate)
         case .loading, .buffering, .paused, .idle, .casted, .error:
             rate = 0.0
         }
@@ -265,41 +517,55 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
             artworkImage: artworkImage
         )
     }
-
-    private func loadThumbnail(albumHash: String?, into item: CPListItem) {
-        CarPlayMediaHelpers.loadThumbnail(albumHash: albumHash, artworkCache: artworkCache, into: item)
-    }
 }
 
-/// Shared internal helpers for CarPlay list artwork and offline-track queries.
+/// Shared internal helpers for CarPlay list artwork, formatting, and offline-track queries.
 enum CarPlayMediaHelpers {
     @MainActor
-    static func loadThumbnail(albumHash: String?, artworkCache: ArtworkCache, into item: CPListItem) {
+    private static let thumbnailCache = NSCache<NSString, UIImage>()
+
+    @MainActor
+    static func loadThumbnail(
+        albumHash: String?,
+        artworkCache: ArtworkCache,
+        placeholderSystemName: String = "music.note",
+        into item: CPListItem
+    ) {
+        let placeholder = UIImage(systemName: placeholderSystemName)
         guard let albumHash, !albumHash.isEmpty else {
-            item.setImage(UIImage(systemName: "music.note"))
+            item.setImage(placeholder)
             return
         }
+
+        let cacheKey = albumHash as NSString
+        if let cached = thumbnailCache.object(forKey: cacheKey) {
+            item.setImage(cached)
+            return
+        }
+
+        item.setImage(placeholder)
         Task {
             guard let url = await artworkCache.cachedArtworkURL(albumHash: albumHash, size: .grid300) else {
-                await MainActor.run {
-                    item.setImage(UIImage(systemName: "music.note"))
-                }
                 return
             }
             let image = await Task.detached(priority: .utility) {
                 UIImage(contentsOfFile: url.path)
             }.value
+            guard let image else { return }
             await MainActor.run {
-                item.setImage(image ?? UIImage(systemName: "music.note"))
+                thumbnailCache.setObject(image, forKey: cacheKey)
+                item.setImage(image)
             }
         }
     }
 
     static func fetchOfflineTracks(
         database: AppDatabase?,
-        offlineCacheManager: OfflineCacheManager
+        offlineCacheManager: OfflineCacheManager,
+        limit: Int
     ) async -> [Track] {
         guard let database else { return [] }
+        let safeLimit = max(1, limit)
         do {
             let candidates = try await database.dbWriter.read { db in
                 try Track.fetchAll(
@@ -310,7 +576,7 @@ enum CarPlayMediaHelpers {
                         ORDER BY title COLLATE NOCASE ASC
                         LIMIT ?
                         """,
-                    arguments: [CPListTemplate.maximumItemCount]
+                    arguments: [safeLimit]
                 )
             }
             var verified: [Track] = []
@@ -323,5 +589,27 @@ enum CarPlayMediaHelpers {
         } catch {
             return []
         }
+    }
+
+    static func formatDuration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "" }
+        let totalMinutes = Int((seconds / 60.0).rounded())
+        if totalMinutes < 1 {
+            return "\(Int(seconds.rounded())) 秒"
+        }
+        if totalMinutes < 60 {
+            return "\(totalMinutes) 分"
+        }
+        let hours = totalMinutes / 60
+        let remainingMinutes = totalMinutes % 60
+        return remainingMinutes > 0 ? "\(hours) 小時 \(remainingMinutes) 分" : "\(hours) 小時"
+    }
+
+    static func formatTrackTime(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "" }
+        let total = Int(seconds.rounded())
+        let minutes = total / 60
+        let secs = total % 60
+        return String(format: "%d:%02d", minutes, secs)
     }
 }

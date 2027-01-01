@@ -31,7 +31,7 @@ final class AppLoggerTests: XCTestCase {
         XCTAssertEqual(exportURL.pathExtension, "txt")
 
         let exportedText = try String(contentsOf: exportURL, encoding: .utf8)
-        XCTAssertTrue(exportedText.contains("Olien Player Diagnostic Report"))
+        XCTAssertTrue(exportedText.contains("Olein Player Diagnostic Report"))
         XCTAssertTrue(exportedText.contains("Servers configured: 1"))
         XCTAssertTrue(exportedText.contains("Started playback"))
         XCTAssertTrue(exportedText.contains("[REDACTED]"))

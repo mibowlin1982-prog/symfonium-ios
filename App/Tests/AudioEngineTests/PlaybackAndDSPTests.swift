@@ -234,4 +234,91 @@ final class PlaybackAndDSPTests: XCTestCase {
         await fulfillment(of: [exp], timeout: 5.0)
         XCTAssertTrue(fetched.withLock { $0 })
     }
+
+    func testRemoteReadContextPartialPrefixHitAndSlidingMP3Reads() {
+        let totalSize = 300_000
+        let fileBytes = Data((0..<totalSize).map { UInt8(($0 &* 17 &+ 3) & 0xFF) })
+        let track = Track(
+            serverID: UUID(),
+            title: "MP3 Context Test",
+            artistName: "Artist",
+            filePath: "/music/test.mp3",
+            fileSize: Int64(totalSize),
+            audioFormat: "MP3"
+        )
+        let dummySource = BufferedRemoteInputSource(track: track, provider: NoopRemoteProvider())
+        let context = RemoteReadContext(source: dummySource)
+
+        // Mirror exact diagnostic log layout:
+        // segments[1] = [119463 ..< 184999) (65536 bytes from initial MP3 frame probe)
+        // recentData  = [117415 ..< 182951) (65536 bytes from ExtAudioFileSeek(0) preroll)
+        let segStart = 119_463
+        let segLen = 65_536
+        fileBytes.subdata(in: segStart..<(segStart + segLen)).withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            context.storeSegment(at: Int64(segStart), bytes: base, count: segLen)
+        }
+        let recentStart = 117_415
+        let recentLen = 65_536
+        fileBytes.subdata(in: recentStart..<(recentStart + recentLen)).withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            context.recordRecentRead(at: Int64(recentStart), bytes: base, count: recentLen)
+        }
+        context.finishHeaderProbe()
+
+        let out = UnsafeMutablePointer<UInt8>.allocate(capacity: 65_536)
+        defer { out.deallocate() }
+
+        // 1. Read [119463 ..< 184999) stitches recentData + segments[1] for a full 65,536-byte hit.
+        let fullHit = context.readCachedPrefix(position: Int64(segStart), maxLength: segLen, into: out)
+        XCTAssertEqual(fullHit, segLen)
+        XCTAssertEqual(Data(bytes: out, count: fullHit), fileBytes.subdata(in: segStart..<(segStart + segLen)))
+
+        // 2. Sliding read [127823 ..< 193359) returns 57,176 cached prefix bytes instead of missing completely.
+        let slidePos1 = 127_823
+        let expectedPrefix1 = (segStart + segLen) - slidePos1
+        let partialHit1 = context.readCachedPrefix(position: Int64(slidePos1), maxLength: 65_536, into: out)
+        XCTAssertEqual(partialHit1, expectedPrefix1)
+        XCTAssertEqual(Data(bytes: out, count: partialHit1), fileBytes.subdata(in: slidePos1..<(slidePos1 + expectedPrefix1)))
+
+        // 3. Extend recentData contiguously from recentEnd (182951) to 193359 (simulating sequential tail read).
+        let tailStart1 = recentStart + recentLen
+        let tailEnd1 = slidePos1 + 65_536
+        fileBytes.subdata(in: tailStart1..<tailEnd1).withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            context.recordRecentRead(at: Int64(tailStart1), bytes: base, count: tailEnd1 - tailStart1)
+        }
+        let slidePos2 = 136_182
+        let expectedPrefix2 = tailEnd1 - slidePos2
+        let partialHit2 = context.readCachedPrefix(position: Int64(slidePos2), maxLength: 65_536, into: out)
+        XCTAssertEqual(partialHit2, expectedPrefix2)
+        XCTAssertEqual(Data(bytes: out, count: partialHit2), fileBytes.subdata(in: slidePos2..<tailEnd1))
+
+        // 4. Overlapping backward read ([110000..<120000) overlaps recentOffset=117415) preserves newer tail bytes up to 193359.
+        let backStart = 110_000
+        let backLen = 10_000
+        fileBytes.subdata(in: backStart..<(backStart + backLen)).withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            context.recordRecentRead(at: Int64(backStart), bytes: base, count: backLen)
+        }
+        let mergedLen = tailEnd1 - backStart
+        let mergedOut = UnsafeMutablePointer<UInt8>.allocate(capacity: mergedLen)
+        defer { mergedOut.deallocate() }
+        let mergedHit = context.readCachedPrefix(position: Int64(backStart), maxLength: mergedLen, into: mergedOut)
+        XCTAssertEqual(mergedHit, mergedLen)
+        XCTAssertEqual(Data(bytes: mergedOut, count: mergedHit), fileBytes.subdata(in: backStart..<tailEnd1))
+    }
+}
+
+private final class NoopRemoteProvider: RemoteMediaProvider, @unchecked Sendable {
+    let profile = ServerProfile(name: "Noop", protocolType: .webdav, primaryHost: "127.0.0.1")
+    func testConnection() async throws -> ServerCapabilities { ServerCapabilities(supportsRangeRequests: true) }
+    func listDirectory(path: String) async throws -> [RemoteFileEntry] { [] }
+    func stat(path: String) async throws -> RemoteFileEntry {
+        RemoteFileEntry(name: path, path: path, isDirectory: false, size: 0)
+    }
+    func readRange(path: String, offset: Int64, length: Int) async throws -> Data { Data() }
+    func openReadStream(path: String, offset: Int64) async throws -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
 }

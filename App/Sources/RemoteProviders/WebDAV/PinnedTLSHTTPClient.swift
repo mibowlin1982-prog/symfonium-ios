@@ -473,7 +473,7 @@ enum PinnedTLSHTTPClient {
         var lines: [String] = [
             "\(method) \(encodedPath) HTTP/1.1",
             "Host: \(formattedHost):\(port)",
-            "User-Agent: OlienPlayer/1.0",
+            "User-Agent: OleinPlayer/1.0",
             "Connection: close"
         ]
         for (key, value) in headers {

@@ -65,6 +65,34 @@ final class StreamingBufferTests: XCTestCase {
         XCTAssertEqual(result, payload)
     }
 
+    func testRingBufferRetainedHistoryAndRewindAcrossWrapAround() {
+        let ring = RingBuffer(capacity: 16, maxRetainedHistory: 8)
+        let first = Data(0..<12)
+        XCTAssertEqual(ring.write(first), 12)
+        XCTAssertEqual(ring.readData(count: 10), Data(0..<10))
+        XCTAssertEqual(ring.historyBytes, 8)
+        XCTAssertEqual(ring.availableBytes, 2)
+        XCTAssertEqual(ring.freeSpace, 6)
+
+        // Write 6 more bytes forcing wrap-around while protecting the 8 retained history bytes (2..<10).
+        let second = Data(12..<18)
+        XCTAssertEqual(ring.write(second), 6)
+        XCTAssertTrue(ring.isFull)
+        XCTAssertEqual(ring.historyBytes, 8)
+        XCTAssertEqual(ring.availableBytes, 8)
+
+        // Rewind full retained history and read back exact contiguous byte sequence (2..<18).
+        XCTAssertEqual(ring.rewind(count: 8), 8)
+        XCTAssertEqual(ring.historyBytes, 0)
+        XCTAssertEqual(ring.availableBytes, 16)
+        XCTAssertEqual(ring.readData(count: 16), Data(2..<18))
+        XCTAssertEqual(ring.historyBytes, 8)
+
+        ring.reset()
+        XCTAssertEqual(ring.historyBytes, 0)
+        XCTAssertEqual(ring.freeSpace, 16)
+    }
+
     // MARK: - OfflineCacheManager Tests
 
     func testOfflineCacheLocalFirstLookupAndLRUEviction() async throws {
@@ -186,6 +214,129 @@ final class StreamingBufferTests: XCTestCase {
         )
         XCTAssertGreaterThan(mockProvider.cancelledRequestCount, 0)
         XCTAssertTrue(mockProvider.requestedOffsets.contains(targetOffset))
+        source.close()
+    }
+
+    func testBufferedRemoteInputSourceOverlappingMP3ReadsAvoidHTTPStorm() async throws {
+        // Reproduces the exact MP3 diagnostic log pattern: 65,536-byte sliding reads marching forward
+        // by +8,359 bytes (~8 MP3 frames at 320 kbps). Without retained history / in-buffer rewind,
+        // every single read triggers a backward seek, cancels prefetch, and issues a new HTTP Range GET.
+        let totalSize = 2 * 1024 * 1024
+        let payload = Data((0..<totalSize).map { UInt8(($0 &* 31 &+ 7) & 0xFF) })
+        let track = Track(
+            serverID: UUID(),
+            title: "MP3 Stream",
+            artistName: "Artist",
+            filePath: "/music/stream.mp3",
+            fileSize: Int64(totalSize),
+            audioFormat: "MP3"
+        )
+
+        let mockProvider = MockRemoteMediaProvider(payload: payload)
+        let config = BufferedRemoteInputSource.Configuration(
+            windowSize: 1 * 1024 * 1024,
+            chunkSize: 128 * 1024,
+            lowWaterMark: 512 * 1024,
+            backwardHistorySize: 256 * 1024,
+            writeThroughToOfflineCache: false
+        )
+        let source = BufferedRemoteInputSource(
+            track: track,
+            provider: mockProvider,
+            configuration: config
+        )
+
+        try await source.open()
+        let startAudioOffset: Int64 = 119_463
+        let readWindowSize = 65_536
+        let forwardStride: Int64 = 8_359
+        let iterations = 40
+
+        // Jump to MP3 frame 0 (past ID3v2 tag), then measure request count across 40 overlapping reads.
+        try await source.seek(toOffset: startAudioOffset)
+        let initialData = try await source.readAsync(count: readWindowSize)
+        XCTAssertEqual(
+            initialData,
+            payload.subdata(in: Int(startAudioOffset)..<Int(startAudioOffset + Int64(readWindowSize)))
+        )
+
+        let requestsBeforeLoop = mockProvider.readRangeCallCount
+        let cancelsBeforeLoop = mockProvider.cancelledRequestCount
+
+        for i in 1...iterations {
+            let offset = startAudioOffset + Int64(i) * forwardStride
+            try await source.seek(toOffset: offset)
+
+            var collected = Data(capacity: readWindowSize)
+            while collected.count < readWindowSize {
+                let chunk = try await source.readAsync(count: readWindowSize - collected.count)
+                XCTAssertFalse(chunk.isEmpty, "Unexpected EOF at offset \(offset)")
+                collected.append(chunk)
+            }
+            let expected = payload.subdata(in: Int(offset)..<Int(offset + Int64(readWindowSize)))
+            XCTAssertEqual(collected, expected, "Byte mismatch on iteration \(i) at offset \(offset)")
+        }
+
+        let loopRequests = mockProvider.readRangeCallCount - requestsBeforeLoop
+        let loopCancels = mockProvider.cancelledRequestCount - cancelsBeforeLoop
+
+        // 40 reads * 8,359 bytes + 65,536 bytes ≈ 400 KB; at 128 KB chunks this should only need a handful
+        // of sequential range fetches (never 40+ per-read HTTP requests!).
+        XCTAssertLessThanOrEqual(loopRequests, 12, "Detected HTTP range storm: \(loopRequests) requests for \(iterations) overlapping MP3 reads")
+        XCTAssertEqual(loopCancels, 0, "Overlapping MP3 sliding reads must not cancel active prefetch")
+        source.close()
+    }
+
+    func testBufferedRemoteInputSourceForwardSeekAndBackwardBeyondHistory() async throws {
+        let totalSize = 512 * 1024
+        let payload = Data((0..<totalSize).map { UInt8($0 % 251) })
+        let track = Track(
+            serverID: UUID(),
+            title: "Seek Test",
+            artistName: "Artist",
+            filePath: "/music/seek.mp3",
+            fileSize: Int64(totalSize),
+            audioFormat: "MP3"
+        )
+
+        let mockProvider = MockRemoteMediaProvider(payload: payload)
+        let config = BufferedRemoteInputSource.Configuration(
+            windowSize: 256 * 1024,
+            chunkSize: 64 * 1024,
+            lowWaterMark: 64 * 1024,
+            backwardHistorySize: 64 * 1024,
+            writeThroughToOfflineCache: false
+        )
+        let source = BufferedRemoteInputSource(
+            track: track,
+            provider: mockProvider,
+            configuration: config
+        )
+
+        try await source.open()
+        let first = try await source.readAsync(count: 16 * 1024)
+        XCTAssertEqual(first, payload.subdata(in: 0..<(16 * 1024)))
+
+        // Wait briefly so prefetch fills ahead, then test exact-edge forward skip & beyond-history backward seek.
+        try await Task.sleep(for: .milliseconds(30))
+        let cancelsBeforeForward = mockProvider.cancelledRequestCount
+        let available = source.bufferedBytes
+        let edgeOffset = source.currentOffset + Int64(available)
+        if available > 0 && edgeOffset + 1024 <= Int64(totalSize) {
+            try await source.seek(toOffset: edgeOffset)
+            XCTAssertEqual(mockProvider.cancelledRequestCount, cancelsBeforeForward, "Exact-boundary forward seek should not cancel prefetch")
+            let edgeData = try await source.readAsync(count: 1024)
+            XCTAssertEqual(edgeData, payload.subdata(in: Int(edgeOffset)..<Int(edgeOffset + 1024)))
+        }
+
+        // Move far forward past the 64 KB history limit, then seek back to 0 and verify exact bytes.
+        try await source.seek(toOffset: 256 * 1024)
+        let mid = try await source.readAsync(count: 1024)
+        XCTAssertEqual(mid, payload.subdata(in: (256 * 1024)..<(256 * 1024 + 1024)))
+
+        try await source.seek(toOffset: 0)
+        let backAtStart = try await source.readAsync(count: 2048)
+        XCTAssertEqual(backAtStart, payload.subdata(in: 0..<2048))
         source.close()
     }
 }

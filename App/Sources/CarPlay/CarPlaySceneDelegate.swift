@@ -4,7 +4,7 @@ import Core
 import Indexer
 import UIKit
 
-/// Shared dependency container that `SymfoniumApp` can populate on launch so
+/// Shared dependency container that `SymfoniumApp` populates on launch so
 /// `CarPlaySceneDelegate` has immediate access to the live database, audio engine,
 /// offline cache, and artwork cache.
 @MainActor
@@ -32,7 +32,7 @@ public final class CarPlayDependencies {
 }
 
 /// CarPlay application scene delegate registered under `CPTemplateApplicationSceneSessionRoleApplication`
-/// in `Info.plist`. Manages the root `CPTabBarTemplate` and `CPNowPlayingTemplate.shared`.
+/// in `Info.plist`. Manages the Spotify-style root `CPTabBarTemplate` and `CPNowPlayingTemplate.shared`.
 @MainActor
 public final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?

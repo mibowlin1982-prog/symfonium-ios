@@ -102,7 +102,7 @@ public struct OfflineCacheSettingsView: View {
             SettingsHelpSheet(
                 title: "離線與快取說明",
                 items: [
-                    ("音訊快取", "Olien Player 會使用 LRU 自動清除機制控制音訊快取大小，亦可在此手動清空。"),
+                    ("音訊快取", "Olein Player 會使用 LRU 自動清除機制控制音訊快取大小，亦可在此手動清空。"),
                     ("專輯封面快取", "封面會於背景自動縮圖為 300px 與 1000px 儲存在本機，捲動時不阻塞主執行緒。")
                 ]
             )
