@@ -812,6 +812,10 @@ public final class AudioPlayerEngine {
     private var seekOffsetSeconds: TimeInterval = 0
     private var trackStartPlayerSampleTime: AVAudioFramePosition = 0
     private var isEngineConfigured = false
+    private var routeDisconnectPausedAt: Date?
+    private var routeResumeTask: Task<Void, Never>?
+    private var needsEngineResyncAfterConfigChange = false
+    nonisolated(unsafe) private var engineConfigObserver: NSObjectProtocol?
 
     public init(
         queue: PlaybackQueue = PlaybackQueue(),
@@ -841,6 +845,12 @@ public final class AudioPlayerEngine {
         wireSystemCallbacks()
     }
 
+    deinit {
+        if let engineConfigObserver {
+            NotificationCenter.default.removeObserver(engineConfigObserver)
+        }
+    }
+
     // MARK: - Playback Controls
 
     /// Starts playing the current item in `queue`, or loads `tracks` starting at `startIndex`.
@@ -860,18 +870,38 @@ public final class AudioPlayerEngine {
             onCastPause?()
             return
         }
+        pauseInternal(clearRouteResume: true)
+    }
+
+    private func pauseInternal(clearRouteResume: Bool) {
+        if clearRouteResume {
+            routeDisconnectPausedAt = nil
+            routeResumeTask?.cancel()
+            routeResumeTask = nil
+        }
         guard playbackState == .playing || playbackState == .buffering else { return }
         playerNode.pause()
         playbackState = .paused
         syncNowPlaying(rate: 0.0)
     }
 
+    private func pauseForRouteDisconnect() {
+        if playbackState == .playing || playbackState == .buffering {
+            routeDisconnectPausedAt = Date()
+            pauseInternal(clearRouteResume: false)
+        }
+    }
+
     public func resume() {
         guard !isCastActive else { return }
         guard currentTrack != nil else { return }
+        routeDisconnectPausedAt = nil
+        routeResumeTask?.cancel()
+        routeResumeTask = nil
         do {
             try sessionCoordinator.activate()
             if !audioEngine.isRunning {
+                audioEngine.prepare()
                 try audioEngine.start()
             }
             let running = audioEngine.isRunning
@@ -1017,6 +1047,10 @@ public final class AudioPlayerEngine {
 
     public func stop() {
         loadGeneration &+= 1
+        routeDisconnectPausedAt = nil
+        routeResumeTask?.cancel()
+        routeResumeTask = nil
+        needsEngineResyncAfterConfigChange = false
         decodeCancelToken?.cancel()
         progressTimer?.cancel()
         progressTimer = nil
@@ -1116,14 +1150,27 @@ public final class AudioPlayerEngine {
 
     private func wireSystemCallbacks() {
         sessionCoordinator.onRouteDisconnected = { [weak self] in
-            self?.pause()
+            self?.pauseForRouteDisconnect()
+        }
+        sessionCoordinator.onRouteSwitchedToExternalOutput = { [weak self] portName, _ in
+            self?.handleExternalRouteSwitched(portName: portName)
         }
         sessionCoordinator.onInterruptionBegan = { [weak self] in
-            self?.pause()
+            self?.pauseInternal(clearRouteResume: false)
         }
         sessionCoordinator.onInterruptionEnded = { [weak self] shouldResume in
             if shouldResume {
                 self?.resume()
+            }
+        }
+
+        engineConfigObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: audioEngine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAudioEngineConfigurationChange()
             }
         }
 
@@ -1142,7 +1189,89 @@ public final class AudioPlayerEngine {
         nowPlayingBridge.registerRemoteCommands()
     }
 
+    private func handleAudioEngineConfigurationChange() {
+        guard !isCastActive, currentTrack != nil else { return }
+        let running = audioEngine.isRunning
+        engineRunningBox.withLock { $0 = running }
+        needsEngineResyncAfterConfigChange = true
+        AppLogger.shared.info(
+            "AudioEngine",
+            "AVAudioEngineConfigurationChange (isRunning=\(running), state=\(String(describing: playbackState)), pos=\(String(format: "%.1f", elapsedTime))s)"
+        )
+        let shouldContinue = (playbackState == .playing || playbackState == .buffering)
+            || AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: routeDisconnectPausedAt)
+        if shouldContinue {
+            scheduleExternalRouteResume(reason: "configChange")
+        }
+    }
+
+    private func handleExternalRouteSwitched(portName: String) {
+        guard !isCastActive, currentTrack != nil else { return }
+        let shouldContinue = (playbackState == .playing || playbackState == .buffering)
+            || AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: routeDisconnectPausedAt)
+        guard shouldContinue else {
+            AppLogger.shared.info(
+                "AudioEngine",
+                "Route switched to '\(portName)' while manually paused — staying paused."
+            )
+            return
+        }
+        scheduleExternalRouteResume(reason: "routeSwitch:\(portName)")
+    }
+
+    /// Debounces rapid Bluetooth A2DP negotiation events (~350 ms) before reactivating
+    /// `AVAudioSession`, restarting `AVAudioEngine`, and seamlessly resuming playback.
+    private func scheduleExternalRouteResume(reason: String) {
+        routeResumeTask?.cancel()
+        let resumePosition = elapsedTime
+        routeResumeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, !Task.isCancelled else { return }
+            guard !self.isCastActive, self.currentTrack != nil else { return }
+            let stillShouldResume = (self.playbackState == .playing || self.playbackState == .buffering)
+                || AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: self.routeDisconnectPausedAt)
+            guard stillShouldResume else { return }
+
+            let wasEngineStopped = !self.audioEngine.isRunning || self.needsEngineResyncAfterConfigChange
+            self.needsEngineResyncAfterConfigChange = false
+            self.routeDisconnectPausedAt = nil
+
+            AppLogger.shared.info(
+                "AudioEngine",
+                "Auto-resuming playback after \(reason) at \(String(format: "%.1f", resumePosition))s (resync=\(wasEngineStopped))"
+            )
+
+            do {
+                try self.sessionCoordinator.activate()
+                if wasEngineStopped, self.queue.currentItem != nil, self.activeInputSource != nil {
+                    // Hardware output format/sample rate changed or engine stopped -> restart decode loop at current position.
+                    self.playbackState = .playing
+                    await self.seek(to: max(0, self.elapsedTime))
+                    if !self.audioEngine.isRunning {
+                        self.audioEngine.prepare()
+                        try self.audioEngine.start()
+                        let running = self.audioEngine.isRunning
+                        self.engineRunningBox.withLock { $0 = running }
+                        self.playerNode.play()
+                    }
+                    self.syncNowPlaying(rate: Double(self.playbackRate))
+                } else {
+                    self.resume()
+                }
+            } catch {
+                AppLogger.shared.error(
+                    "AudioEngine",
+                    "Auto-resume after \(reason) failed: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
     private func loadAndPlay(item: QueueItem, startAt initialPosition: TimeInterval = 0) async {
+        routeDisconnectPausedAt = nil
+        routeResumeTask?.cancel()
+        routeResumeTask = nil
+        needsEngineResyncAfterConfigChange = false
         loadGeneration &+= 1
         let myGeneration = loadGeneration
 

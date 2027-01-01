@@ -15,6 +15,8 @@ public struct AlbumDetailView: View {
     @State private var toastMessage: String?
     @State private var playlistPickerTrack: Track?
     @State private var batchPlaylistTarget: PlaylistBatchTarget?
+    @State private var isMultiSelecting: Bool = false
+    @State private var selectedTrackIDs: Set<UUID> = []
 
     public init(album: AlbumSummary) {
         self.album = album
@@ -90,8 +92,24 @@ public struct AlbumDetailView: View {
 
             if let toastMessage {
                 LibraryToastBanner(message: toastMessage)
+                    .padding(.bottom, isMultiSelecting ? 54 : 0)
+            }
+
+            if isMultiSelecting {
+                FloatingTrackSelectionBar(
+                    selectedCount: selectedTrackIDs.count,
+                    totalCount: tracks.count,
+                    onSelectAllToggle: toggleSelectAll,
+                    onPlay: { performBatchAction(.play) },
+                    onPlayNext: { performBatchAction(.playNext) },
+                    onAddToQueue: { performBatchAction(.enqueue) },
+                    onAddToPlaylist: openSelectedTracksPlaylistPicker,
+                    onToggleFavorite: { performBatchFavorite() },
+                    onCancel: exitMultiSelect
+                )
             }
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isMultiSelecting)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -122,6 +140,11 @@ public struct AlbumDetailView: View {
                         openAlbumPlaylistPicker()
                     } label: {
                         Label("整張加入播放清單", systemImage: "music.note.list")
+                    }
+                    Button {
+                        enterMultiSelect(preselecting: nil)
+                    } label: {
+                        Label("多選歌曲", systemImage: "checklist")
                     }
                     Divider()
                     Button {
@@ -156,7 +179,7 @@ public struct AlbumDetailView: View {
         .sheet(item: $playlistPickerTrack) { track in
             PlaylistPickerSheet(
                 track: track,
-                queueTracks: tracks,
+                queueTracks: [],
                 artworkURLProvider: PlaylistArtworkLookup.provider(size: .grid300)
             )
         }
@@ -352,8 +375,17 @@ public struct AlbumDetailView: View {
                     showAlbumInSubtitle: false,
                     showQualityBadge: true,
                     isCurrentlyPlaying: isCurrent,
+                    isMultiSelecting: isMultiSelecting,
+                    isSelected: selectedTrackIDs.contains(track.id),
                     onTap: {
-                        Task { await env.play(tracks: tracks, startIndex: item.index) }
+                        if isMultiSelecting {
+                            toggleSelection(track.id)
+                        } else {
+                            Task { await env.play(tracks: tracks, startIndex: item.index) }
+                        }
+                    },
+                    onLongPress: {
+                        enterMultiSelect(preselecting: track.id)
                     },
                     onToggleFavorite: {
                         Task { await toggleFavorite(track: track, at: item.index) }
@@ -414,6 +446,93 @@ public struct AlbumDetailView: View {
             suggestedPlaylistName: displayTitle,
             artworkHash: album.effectiveArtworkHash
         )
+    }
+
+    // MARK: - Multi-Select
+
+    private enum TrackBatchAction {
+        case play, playNext, enqueue
+    }
+
+    private func enterMultiSelect(preselecting trackID: UUID?) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            isMultiSelecting = true
+            if let trackID {
+                selectedTrackIDs.insert(trackID)
+            }
+        }
+    }
+
+    private func exitMultiSelect() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            isMultiSelecting = false
+            selectedTrackIDs.removeAll()
+        }
+    }
+
+    private func toggleSelection(_ id: UUID) {
+        if selectedTrackIDs.contains(id) {
+            selectedTrackIDs.remove(id)
+        } else {
+            selectedTrackIDs.insert(id)
+        }
+    }
+
+    private func toggleSelectAll() {
+        if selectedTrackIDs.count == tracks.count {
+            selectedTrackIDs.removeAll()
+        } else {
+            selectedTrackIDs = Set(tracks.map(\.id))
+        }
+    }
+
+    private var orderedSelectedTracks: [Track] {
+        tracks.filter { selectedTrackIDs.contains($0.id) }
+    }
+
+    private func performBatchAction(_ action: TrackBatchAction) {
+        let chosen = orderedSelectedTracks
+        guard !chosen.isEmpty else { return }
+        switch action {
+        case .play:
+            Task { await env.play(tracks: chosen, startIndex: 0) }
+        case .playNext:
+            env.playerEngine.queue.playNext(chosen)
+            showToast("已將 \(chosen.count) 首加入下一首")
+        case .enqueue:
+            env.enqueue(chosen)
+            showToast("已將 \(chosen.count) 首加入佇列")
+        }
+        exitMultiSelect()
+    }
+
+    private func performBatchFavorite() {
+        let chosen = orderedSelectedTracks
+        guard !chosen.isEmpty else { return }
+        let shouldFavorite = chosen.contains { !$0.isFavorite }
+        Task {
+            for track in chosen {
+                if let idx = tracks.firstIndex(where: { $0.id == track.id }),
+                   tracks[idx].isFavorite != shouldFavorite {
+                    tracks[idx].isFavorite = await env.toggleFavorite(for: tracks[idx])
+                }
+            }
+            showToast(shouldFavorite ? "已將 \(chosen.count) 首加入最愛" : "已取消 \(chosen.count) 首最愛")
+        }
+        exitMultiSelect()
+    }
+
+    private func openSelectedTracksPlaylistPicker() {
+        let chosen = orderedSelectedTracks
+        guard !chosen.isEmpty else { return }
+        batchPlaylistTarget = PlaylistBatchTarget(
+            title: "已選 \(chosen.count) 首歌曲",
+            subtitle: displayTitle,
+            tracks: chosen,
+            suggestedPlaylistName: nil,
+            artworkHash: album.effectiveArtworkHash
+        )
+        exitMultiSelect()
     }
 
     private func toggleFavorite(track: Track, at index: Int) async {

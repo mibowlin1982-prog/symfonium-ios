@@ -8,6 +8,8 @@ extension AppEnvironment {
     public func allPlaylists() async -> [Playlist] {
         do {
             return try await database.fetchAllPlaylists()
+        } catch is CancellationError {
+            return []
         } catch {
             AppLogger.shared.error("Playlists", "Failed to fetch playlists: \(error.localizedDescription)")
             return []
@@ -18,6 +20,8 @@ extension AppEnvironment {
     public func tracks(inPlaylist playlistID: UUID) async -> [Track] {
         do {
             return try await database.fetchTracks(inPlaylist: playlistID)
+        } catch is CancellationError {
+            return []
         } catch {
             AppLogger.shared.error("Playlists", "Failed to fetch tracks for playlist \(playlistID.uuidString): \(error.localizedDescription)")
             return []
@@ -28,6 +32,8 @@ extension AppEnvironment {
     public func playlistIDs(containingTrack trackID: UUID) async -> Set<UUID> {
         do {
             return try await database.playlistIDs(containingTrack: trackID)
+        } catch is CancellationError {
+            return []
         } catch {
             AppLogger.shared.error("Playlists", "Failed to lookup playlists for track \(trackID.uuidString): \(error.localizedDescription)")
             return []

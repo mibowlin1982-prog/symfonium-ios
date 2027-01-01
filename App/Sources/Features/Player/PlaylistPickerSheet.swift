@@ -188,6 +188,14 @@ public struct PlaylistPickerSheet: View {
                     .padding(.vertical, 5)
                     .background(PlaylistSheetTheme.accent.opacity(0.14))
                     .clipShape(Capsule())
+            } else if queueTracks.isEmpty {
+                Text("單曲")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(PlaylistSheetTheme.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(PlaylistSheetTheme.accent.opacity(0.14))
+                    .clipShape(Capsule())
             }
         }
         .padding(12)
@@ -256,7 +264,7 @@ public struct PlaylistPickerSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
                         .font(.system(size: 14, weight: .bold))
-                    Text("建立並加入目前曲目")
+                    Text(queueTracks.isEmpty ? "建立並加入此曲目" : "建立並加入目前曲目")
                         .font(.system(size: 14, weight: .bold))
                 }
                 .foregroundStyle(Color.black)

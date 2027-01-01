@@ -2,6 +2,7 @@ import AudioEngine
 import Core
 import Indexer
 import SwiftUI
+import UIKit
 
 /// Formatting helpers shared across Library tabs and detail screens.
 public enum LibraryFormatters {
@@ -195,6 +196,145 @@ public struct LibraryMultiSelectBar: View {
     }
 }
 
+/// Floating Symfonium-style pill action bar anchored above the MiniPlayer during song multi-select.
+public struct FloatingTrackSelectionBar: View {
+    public let selectedCount: Int
+    public let totalCount: Int
+    public var onSelectAllToggle: () -> Void
+    public var onPlay: () -> Void
+    public var onPlayNext: () -> Void
+    public var onAddToQueue: () -> Void
+    public var onAddToPlaylist: () -> Void
+    public var onToggleFavorite: (() -> Void)?
+    public var onCancel: () -> Void
+
+    public init(
+        selectedCount: Int,
+        totalCount: Int,
+        onSelectAllToggle: @escaping () -> Void,
+        onPlay: @escaping () -> Void,
+        onPlayNext: @escaping () -> Void,
+        onAddToQueue: @escaping () -> Void,
+        onAddToPlaylist: @escaping () -> Void,
+        onToggleFavorite: (() -> Void)? = nil,
+        onCancel: @escaping () -> Void
+    ) {
+        self.selectedCount = selectedCount
+        self.totalCount = totalCount
+        self.onSelectAllToggle = onSelectAllToggle
+        self.onPlay = onPlay
+        self.onPlayNext = onPlayNext
+        self.onAddToQueue = onAddToQueue
+        self.onAddToPlaylist = onAddToPlaylist
+        self.onToggleFavorite = onToggleFavorite
+        self.onCancel = onCancel
+    }
+
+    private var hasSelection: Bool { selectedCount > 0 }
+    private var isAllSelected: Bool { totalCount > 0 && selectedCount >= totalCount }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            Button(action: onCancel) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .frame(width: 34, height: 34)
+                    .background(OlienPalette.quickActionFill, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("清除選取項目")
+
+            Text("\(selectedCount)/\(totalCount)")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.14))
+                .frame(width: 1, height: 22)
+                .padding(.horizontal, 2)
+
+            actionIcon("play.fill", label: "播放已選歌曲", action: onPlay)
+            actionIcon("text.line.first.and.arrowtriangle.forward", label: "下一首播放", action: onPlayNext)
+            actionIcon("text.line.last.and.arrowtriangle.forward", label: "加入佇列", action: onAddToQueue)
+            actionIcon("music.note.list", label: "加入到播放清單", action: onAddToPlaylist)
+
+            if let onToggleFavorite {
+                actionIcon("heart", label: "加入最愛", action: onToggleFavorite)
+            }
+
+            Menu {
+                Button(action: onAddToPlaylist) {
+                    Label("加入到播放清單", systemImage: "music.note.list")
+                }
+                .disabled(!hasSelection)
+
+                if let onToggleFavorite {
+                    Button(action: onToggleFavorite) {
+                        Label("加入最愛", systemImage: "heart")
+                    }
+                    .disabled(!hasSelection)
+                }
+
+                Divider()
+
+                Button(action: onSelectAllToggle) {
+                    Label(
+                        isAllSelected ? "取消全選" : "全選（\(totalCount) 首）",
+                        systemImage: isAllSelected ? "circle" : "checkmark.circle"
+                    )
+                }
+
+                Button(role: .destructive, action: onCancel) {
+                    Label("清除選取項目", systemImage: "xmark.circle")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .rotationEffect(.degrees(90))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("更多選取操作")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
+        .padding(.vertical, 8)
+        .background(
+            Capsule(style: .continuous)
+                .fill(OlienPalette.surfaceElevated)
+                .shadow(color: Color.black.opacity(0.26), radius: 14, x: 0, y: 6)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+        )
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func actionIcon(
+        _ systemImage: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(hasSelection ? .primary : .secondary.opacity(0.42))
+                .frame(width: 32, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasSelection)
+        .accessibilityLabel(label)
+    }
+}
+
 /// Reusable song row displaying thumbnail, metadata, duration, heart button, and overflow menu.
 public struct LibraryTrackRow: View {
     public let track: Track
@@ -207,6 +347,7 @@ public struct LibraryTrackRow: View {
     public var isMultiSelecting: Bool
     public var isSelected: Bool
     public var onTap: () -> Void
+    public var onLongPress: (() -> Void)?
     public var onToggleFavorite: () -> Void
     public var onPlayNext: () -> Void
     public var onAddToQueue: () -> Void
@@ -225,6 +366,7 @@ public struct LibraryTrackRow: View {
         isMultiSelecting: Bool = false,
         isSelected: Bool = false,
         onTap: @escaping () -> Void,
+        onLongPress: (() -> Void)? = nil,
         onToggleFavorite: @escaping () -> Void,
         onPlayNext: @escaping () -> Void,
         onAddToQueue: @escaping () -> Void,
@@ -242,6 +384,7 @@ public struct LibraryTrackRow: View {
         self.isMultiSelecting = isMultiSelecting
         self.isSelected = isSelected
         self.onTap = onTap
+        self.onLongPress = onLongPress
         self.onToggleFavorite = onToggleFavorite
         self.onPlayNext = onPlayNext
         self.onAddToQueue = onAddToQueue
@@ -252,11 +395,93 @@ public struct LibraryTrackRow: View {
 
     public var body: some View {
         HStack(spacing: 12) {
+            primaryInteractiveContent
+
+            if !isMultiSelecting {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(LibraryFormatters.trackDuration(track.duration))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    Button(action: onToggleFavorite) {
+                        Image(systemName: track.isFavorite ? "heart.fill" : "heart")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(track.isFavorite ? OlienPalette.favoriteTint : Color.secondary.opacity(0.6))
+                            .frame(width: 24, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(track.isFavorite ? "取消最愛" : "加入最愛")
+                }
+
+                Menu {
+                    Button {
+                        onTap()
+                    } label: {
+                        Label("立即播放", systemImage: "play.fill")
+                    }
+                    Button(action: onPlayNext) {
+                        Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+                    }
+                    Button(action: onAddToQueue) {
+                        Label("加入佇列", systemImage: "text.line.last.and.arrowtriangle.forward")
+                    }
+                    if let onAddToPlaylist {
+                        Button(action: onAddToPlaylist) {
+                            Label("加入播放清單", systemImage: "music.note.list")
+                        }
+                    }
+                    Button(action: onToggleFavorite) {
+                        Label(
+                            track.isFavorite ? "取消最愛" : "加入最愛",
+                            systemImage: track.isFavorite ? "heart.slash" : "heart"
+                        )
+                    }
+                    if let onLongPress {
+                        Divider()
+                        Button(action: onLongPress) {
+                            Label("多選歌曲", systemImage: "checklist")
+                        }
+                    }
+                    if let onGoToAlbum {
+                        Divider()
+                        Button(action: onGoToAlbum) {
+                            Label("前往專輯", systemImage: "record.circle")
+                        }
+                    }
+                    if let onGoToArtist {
+                        Button(action: onGoToArtist) {
+                            Label("前往演出者", systemImage: "person")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .rotationEffect(.degrees(90))
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("更多選項")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(
+            isSelected
+                ? OlienPalette.tabSelectedPill.opacity(0.55)
+                : (isCurrentlyPlaying ? OlienPalette.surface.opacity(0.55) : Color.clear)
+        )
+    }
+
+    @ViewBuilder
+    private var primaryInteractiveContent: some View {
+        let base = HStack(spacing: 12) {
             if isMultiSelecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20))
+                    .font(.system(size: 22))
                     .foregroundStyle(isSelected ? OlienPalette.primaryAccent : .secondary)
-                    .frame(width: 24)
+                    .frame(width: 26)
             }
 
             if showArtwork {
@@ -324,78 +549,20 @@ public struct LibraryTrackRow: View {
             }
 
             Spacer(minLength: 6)
-
-            if !isMultiSelecting {
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(LibraryFormatters.trackDuration(track.duration))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-
-                    Button(action: onToggleFavorite) {
-                        Image(systemName: track.isFavorite ? "heart.fill" : "heart")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(track.isFavorite ? OlienPalette.favoriteTint : Color.secondary.opacity(0.6))
-                            .frame(width: 24, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(track.isFavorite ? "取消最愛" : "加入最愛")
-                }
-
-                Menu {
-                    Button {
-                        onTap()
-                    } label: {
-                        Label("立即播放", systemImage: "play.fill")
-                    }
-                    Button(action: onPlayNext) {
-                        Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
-                    }
-                    Button(action: onAddToQueue) {
-                        Label("加入佇列", systemImage: "text.line.last.and.arrowtriangle.forward")
-                    }
-                    if let onAddToPlaylist {
-                        Button(action: onAddToPlaylist) {
-                            Label("加入播放清單", systemImage: "music.note.list")
-                        }
-                    }
-                    Button(action: onToggleFavorite) {
-                        Label(
-                            track.isFavorite ? "取消最愛" : "加入最愛",
-                            systemImage: track.isFavorite ? "heart.slash" : "heart"
-                        )
-                    }
-                    if let onGoToAlbum {
-                        Divider()
-                        Button(action: onGoToAlbum) {
-                            Label("前往專輯", systemImage: "record.circle")
-                        }
-                    }
-                    if let onGoToArtist {
-                        Button(action: onGoToArtist) {
-                            Label("前往演出者", systemImage: "person")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .rotationEffect(.degrees(90))
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 42)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("更多選項")
-            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(
-            isSelected
-                ? OlienPalette.tabSelectedPill.opacity(0.55)
-                : (isCurrentlyPlaying ? OlienPalette.surface.opacity(0.55) : Color.clear)
-        )
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
+
+        if !isMultiSelecting, let onLongPress {
+            base
+                .onTapGesture(perform: onTap)
+                .onLongPressGesture(minimumDuration: 0.42) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onLongPress()
+                }
+        } else {
+            base
+                .onTapGesture(perform: onTap)
+        }
     }
 
     private var subtitleText: String {

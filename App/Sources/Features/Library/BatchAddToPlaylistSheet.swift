@@ -248,7 +248,7 @@ public struct BatchAddToPlaylistSheet: View {
                     Text("尚未建立播放清單")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("在上方輸入名稱即可建立並加入整張專輯。")
+                    Text("在上方輸入名稱即可建立並加入所選歌曲。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

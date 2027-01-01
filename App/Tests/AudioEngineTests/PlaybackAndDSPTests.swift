@@ -1,4 +1,5 @@
 import AudioToolbox
+import AVFoundation
 import os
 import UIKit
 import XCTest
@@ -307,6 +308,72 @@ final class PlaybackAndDSPTests: XCTestCase {
         let mergedHit = context.readCachedPrefix(position: Int64(backStart), maxLength: mergedLen, into: mergedOut)
         XCTAssertEqual(mergedHit, mergedLen)
         XCTAssertEqual(Data(bytes: mergedOut, count: mergedHit), fileBytes.subdata(in: backStart..<tailEnd1))
+    }
+
+    // MARK: - AudioRouteChangePolicy Tests
+
+    func testRouteChangeDisconnectToSpeakerPausesSafely() {
+        let speaker = AudioRoutePortDescriptor(uid: "Speaker", portName: "iPhone 揚聲器", isExternal: false)
+        let action = AudioRouteChangePolicy.evaluate(
+            reason: .oldDeviceUnavailable,
+            lastExternalUID: "bt-airpods-uid",
+            currentOutputs: [speaker]
+        )
+        XCTAssertEqual(action, .pauseForDisconnect)
+    }
+
+    func testRouteChangeAtomicBluetoothSwitchResumesOnNewDevice() {
+        let sony = AudioRoutePortDescriptor(uid: "bt-sony-uid", portName: "Sony WH-1000XM5", isExternal: true)
+        let action = AudioRouteChangePolicy.evaluate(
+            reason: .oldDeviceUnavailable,
+            lastExternalUID: "bt-airpods-uid",
+            currentOutputs: [sony]
+        )
+        XCTAssertEqual(action, .externalRouteSwitched(portName: "Sony WH-1000XM5", uid: "bt-sony-uid"))
+    }
+
+    func testRouteChangeNewBluetoothDeviceAndAutoResumeWindow() {
+        let carBT = AudioRoutePortDescriptor(uid: "bt-car-uid", portName: "Car Audio", isExternal: true)
+        let switchAction = AudioRouteChangePolicy.evaluate(
+            reason: .newDeviceAvailable,
+            lastExternalUID: nil,
+            currentOutputs: [carBT]
+        )
+        XCTAssertEqual(switchAction, .externalRouteSwitched(portName: "Car Audio", uid: "bt-car-uid"))
+
+        // Same device firing another event should be ignored.
+        let sameDeviceAction = AudioRouteChangePolicy.evaluate(
+            reason: .categoryChange,
+            lastExternalUID: "bt-car-uid",
+            currentOutputs: [carBT]
+        )
+        XCTAssertEqual(sameDeviceAction, .ignore)
+
+        // Auto-resume window: 5s after disconnect -> resume; 60s -> stay paused; manual pause (nil) -> stay paused.
+        let now = Date()
+        XCTAssertTrue(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(-5), now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: now.addingTimeInterval(-60), now: now))
+        XCTAssertFalse(AudioRouteChangePolicy.shouldAutoResume(pausedByDisconnectAt: nil, now: now))
+    }
+
+    func testRouteChangeToBuiltInSpeakerNeverAutoResumes() {
+        let speaker = AudioRoutePortDescriptor(uid: "Speaker", portName: "iPhone 揚聲器", isExternal: false)
+        let action = AudioRouteChangePolicy.evaluate(
+            reason: .newDeviceAvailable,
+            lastExternalUID: "bt-airpods-uid",
+            currentOutputs: [speaker]
+        )
+        XCTAssertEqual(action, .ignore)
+    }
+
+    func testExternalAudioOutputClassification() {
+        XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.bluetoothA2DP))
+        XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.bluetoothLE))
+        XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.bluetoothHFP))
+        XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.headphones))
+        XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.carAudio))
+        XCTAssertFalse(AudioRouteChangePolicy.isExternalAudioOutput(.builtInSpeaker))
+        XCTAssertFalse(AudioRouteChangePolicy.isExternalAudioOutput(.builtInReceiver))
     }
 }
 

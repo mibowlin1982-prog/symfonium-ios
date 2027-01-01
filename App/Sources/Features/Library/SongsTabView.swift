@@ -29,6 +29,7 @@ public struct SongsTabView: View {
     @State private var navigationArtist: ArtistSummary?
     @State private var toastMessage: String?
     @State private var playlistPickerTrack: Track?
+    @State private var batchPlaylistTarget: PlaylistBatchTarget?
 
     public init(
         onOpenSettings: (() -> Void)? = nil,
@@ -113,35 +114,37 @@ public struct SongsTabView: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
-                    if isMultiSelecting {
-                        LibraryMultiSelectBar(
-                            selectedCount: selectedTrackIDs.count,
-                            onSelectAll: {
-                                let visible = filteredSongs
-                                if selectedTrackIDs.count == visible.count {
-                                    selectedTrackIDs.removeAll()
-                                } else {
-                                    selectedTrackIDs = Set(visible.map(\.id))
-                                }
-                            },
-                            onPlay: { performBatch(.play) },
-                            onPlayNext: { performBatch(.playNext) },
-                            onAddToQueue: { performBatch(.enqueue) },
-                            onCancel: {
-                                isMultiSelecting = false
-                                selectedTrackIDs.removeAll()
-                            }
-                        )
-                    }
-
                     contentSection
                 }
                 .background(OlienPalette.background.ignoresSafeArea())
 
                 if let toastMessage {
                     LibraryToastBanner(message: toastMessage)
+                        .padding(.bottom, isMultiSelecting ? 54 : 0)
+                }
+
+                if isMultiSelecting {
+                    FloatingTrackSelectionBar(
+                        selectedCount: selectedTrackIDs.count,
+                        totalCount: filteredSongs.count,
+                        onSelectAllToggle: {
+                            let visible = filteredSongs
+                            if selectedTrackIDs.count == visible.count {
+                                selectedTrackIDs.removeAll()
+                            } else {
+                                selectedTrackIDs = Set(visible.map(\.id))
+                            }
+                        },
+                        onPlay: { performBatch(.play) },
+                        onPlayNext: { performBatch(.playNext) },
+                        onAddToQueue: { performBatch(.enqueue) },
+                        onAddToPlaylist: openSelectedSongsPlaylistPicker,
+                        onToggleFavorite: { performBatchFavorite() },
+                        onCancel: exitMultiSelect
+                    )
                 }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isMultiSelecting)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $navigationAlbum) { album in
                 AlbumDetailView(album: album)
@@ -158,6 +161,11 @@ public struct SongsTabView: View {
                     queueTracks: [],
                     artworkURLProvider: PlaylistArtworkLookup.provider(size: .grid300)
                 )
+            }
+            .sheet(item: $batchPlaylistTarget) { target in
+                BatchAddToPlaylistSheet(target: target) { message in
+                    showToast(message)
+                }
             }
             .task(id: queryTaskKey) {
                 await loadSongs()
@@ -385,6 +393,12 @@ public struct SongsTabView: View {
                                     Task { await env.play(tracks: visible, startIndex: index) }
                                 }
                             },
+                            onLongPress: {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    isMultiSelecting = true
+                                    selectedTrackIDs.insert(track.id)
+                                }
+                            },
                             onToggleFavorite: {
                                 Task {
                                     let updated = await env.toggleFavorite(for: track)
@@ -474,8 +488,43 @@ public struct SongsTabView: View {
             env.enqueue(chosen)
             showToast("已將 \(chosen.count) 首加入佇列")
         }
-        isMultiSelecting = false
-        selectedTrackIDs.removeAll()
+        exitMultiSelect()
+    }
+
+    private func performBatchFavorite() {
+        let chosen = filteredSongs.filter { selectedTrackIDs.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        let shouldFavorite = chosen.contains { !$0.isFavorite }
+        Task {
+            for track in chosen {
+                if let idx = songs.firstIndex(where: { $0.id == track.id }),
+                   songs[idx].isFavorite != shouldFavorite {
+                    songs[idx].isFavorite = await env.toggleFavorite(for: songs[idx])
+                }
+            }
+            showToast(shouldFavorite ? "已將 \(chosen.count) 首加入最愛" : "已取消 \(chosen.count) 首最愛")
+        }
+        exitMultiSelect()
+    }
+
+    private func openSelectedSongsPlaylistPicker() {
+        let chosen = filteredSongs.filter { selectedTrackIDs.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        batchPlaylistTarget = PlaylistBatchTarget(
+            title: "已選 \(chosen.count) 首歌曲",
+            subtitle: "歌曲庫",
+            tracks: chosen,
+            suggestedPlaylistName: nil,
+            artworkHash: chosen.first.map { env.effectiveArtworkHash(for: $0) }
+        )
+        exitMultiSelect()
+    }
+
+    private func exitMultiSelect() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            isMultiSelecting = false
+            selectedTrackIDs.removeAll()
+        }
     }
 
     private func loadSongs() async {
