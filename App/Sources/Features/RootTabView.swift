@@ -75,7 +75,11 @@ public struct RootTabView: View {
             bottomChrome
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedTab)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: env.activeTrackSelectionBar?.id)
         .animation(.easeInOut(duration: 0.25), value: env.playerEngine.currentTrack?.id)
+        .onChange(of: selectedTab) { _, _ in
+            env.activeTrackSelectionBar = nil
+        }
         .task(id: env.playerEngine.currentTrack?.id) {
             await env.updateNowPlayingThemeAndArtwork(for: env.playerEngine.currentTrack)
         }
@@ -213,6 +217,20 @@ public struct RootTabView: View {
     private var bottomChrome: some View {
         let dir = artworkDirectory
         return VStack(spacing: 6) {
+            if let selectionBar = env.activeTrackSelectionBar {
+                FloatingTrackSelectionBar(
+                    selectedCount: selectionBar.selectedCount,
+                    totalCount: selectionBar.totalCount,
+                    onSelectAllToggle: selectionBar.onSelectAllToggle,
+                    onPlay: selectionBar.onPlay,
+                    onPlayNext: selectionBar.onPlayNext,
+                    onAddToQueue: selectionBar.onAddToQueue,
+                    onAddToPlaylist: selectionBar.onAddToPlaylist,
+                    onToggleFavorite: selectionBar.onToggleFavorite,
+                    onCancel: selectionBar.onCancel
+                )
+            }
+
             if env.playerEngine.currentTrack != nil {
                 MiniPlayerBar(
                     engine: env.playerEngine,

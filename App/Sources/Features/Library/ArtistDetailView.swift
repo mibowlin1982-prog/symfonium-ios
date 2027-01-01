@@ -18,6 +18,7 @@ public struct ArtistDetailView: View {
     @State private var batchPlaylistTarget: PlaylistBatchTarget?
     @State private var isMultiSelecting: Bool = false
     @State private var selectedTrackIDs: Set<UUID> = []
+    @State private var selectionBarOwnerID = UUID()
 
     public init(artist: ArtistSummary) {
         self.artist = artist
@@ -66,24 +67,16 @@ public struct ArtistDetailView: View {
 
             if let toastMessage {
                 LibraryToastBanner(message: toastMessage)
-                    .padding(.bottom, isMultiSelecting ? 54 : 0)
-            }
-
-            if isMultiSelecting {
-                FloatingTrackSelectionBar(
-                    selectedCount: selectedTrackIDs.count,
-                    totalCount: tracks.count,
-                    onSelectAllToggle: toggleSelectAll,
-                    onPlay: { performBatchAction(.play) },
-                    onPlayNext: { performBatchAction(.playNext) },
-                    onAddToQueue: { performBatchAction(.enqueue) },
-                    onAddToPlaylist: openSelectedTracksPlaylistPicker,
-                    onToggleFavorite: { performBatchFavorite() },
-                    onCancel: exitMultiSelect
-                )
             }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isMultiSelecting)
+        .onDisappear {
+            env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
+        }
+        .onChange(of: tracks.count) { _, _ in
+            if isMultiSelecting {
+                syncSelectionBar()
+            }
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -99,6 +92,7 @@ public struct ArtistDetailView: View {
         }
         .sheet(item: $batchPlaylistTarget) { target in
             BatchAddToPlaylistSheet(target: target) { message in
+                exitMultiSelect()
                 showToast(message)
             }
         }
@@ -314,6 +308,7 @@ public struct ArtistDetailView: View {
                 selectedTrackIDs.insert(trackID)
             }
         }
+        syncSelectionBar()
     }
 
     private func exitMultiSelect() {
@@ -321,6 +316,7 @@ public struct ArtistDetailView: View {
             isMultiSelecting = false
             selectedTrackIDs.removeAll()
         }
+        env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
     }
 
     private func toggleSelection(_ id: UUID) {
@@ -329,6 +325,7 @@ public struct ArtistDetailView: View {
         } else {
             selectedTrackIDs.insert(id)
         }
+        syncSelectionBar()
     }
 
     private func toggleSelectAll() {
@@ -337,6 +334,26 @@ public struct ArtistDetailView: View {
         } else {
             selectedTrackIDs = Set(tracks.map(\.id))
         }
+        syncSelectionBar()
+    }
+
+    private func syncSelectionBar() {
+        guard isMultiSelecting else {
+            env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
+            return
+        }
+        env.activeTrackSelectionBar = TrackSelectionBarModel(
+            id: selectionBarOwnerID,
+            selectedCount: selectedTrackIDs.count,
+            totalCount: tracks.count,
+            onSelectAllToggle: { toggleSelectAll() },
+            onPlay: { performBatchAction(.play) },
+            onPlayNext: { performBatchAction(.playNext) },
+            onAddToQueue: { performBatchAction(.enqueue) },
+            onAddToPlaylist: { openSelectedTracksPlaylistPicker() },
+            onToggleFavorite: { performBatchFavorite() },
+            onCancel: { exitMultiSelect() }
+        )
     }
 
     private var orderedSelectedTracks: [Track] {
@@ -385,7 +402,6 @@ public struct ArtistDetailView: View {
             suggestedPlaylistName: nil,
             artworkHash: artist.artworkHash ?? albums.first?.effectiveArtworkHash
         )
-        exitMultiSelect()
     }
 
     private func showToast(_ text: String) {

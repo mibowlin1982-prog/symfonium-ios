@@ -17,6 +17,7 @@ public struct AlbumDetailView: View {
     @State private var batchPlaylistTarget: PlaylistBatchTarget?
     @State private var isMultiSelecting: Bool = false
     @State private var selectedTrackIDs: Set<UUID> = []
+    @State private var selectionBarOwnerID = UUID()
 
     public init(album: AlbumSummary) {
         self.album = album
@@ -92,24 +93,16 @@ public struct AlbumDetailView: View {
 
             if let toastMessage {
                 LibraryToastBanner(message: toastMessage)
-                    .padding(.bottom, isMultiSelecting ? 54 : 0)
-            }
-
-            if isMultiSelecting {
-                FloatingTrackSelectionBar(
-                    selectedCount: selectedTrackIDs.count,
-                    totalCount: tracks.count,
-                    onSelectAllToggle: toggleSelectAll,
-                    onPlay: { performBatchAction(.play) },
-                    onPlayNext: { performBatchAction(.playNext) },
-                    onAddToQueue: { performBatchAction(.enqueue) },
-                    onAddToPlaylist: openSelectedTracksPlaylistPicker,
-                    onToggleFavorite: { performBatchFavorite() },
-                    onCancel: exitMultiSelect
-                )
             }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isMultiSelecting)
+        .onDisappear {
+            env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
+        }
+        .onChange(of: tracks.count) { _, _ in
+            if isMultiSelecting {
+                syncSelectionBar()
+            }
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -136,15 +129,30 @@ public struct AlbumDetailView: View {
                     } label: {
                         Label("加入佇列", systemImage: "text.line.last.and.arrowtriangle.forward")
                     }
+                    if isMultiSelecting && !selectedTrackIDs.isEmpty {
+                        Button {
+                            openSelectedTracksPlaylistPicker()
+                        } label: {
+                            Label("已選 \(selectedTrackIDs.count) 首加入播放清單", systemImage: "text.badge.plus")
+                        }
+                        Divider()
+                    }
                     Button {
                         openAlbumPlaylistPicker()
                     } label: {
                         Label("整張加入播放清單", systemImage: "music.note.list")
                     }
                     Button {
-                        enterMultiSelect(preselecting: nil)
+                        if isMultiSelecting {
+                            exitMultiSelect()
+                        } else {
+                            enterMultiSelect(preselecting: nil)
+                        }
                     } label: {
-                        Label("多選歌曲", systemImage: "checklist")
+                        Label(
+                            isMultiSelecting ? "結束多選" : "多選歌曲",
+                            systemImage: isMultiSelecting ? "checkmark.circle" : "checklist"
+                        )
                     }
                     Divider()
                     Button {
@@ -185,6 +193,7 @@ public struct AlbumDetailView: View {
         }
         .sheet(item: $batchPlaylistTarget) { target in
             BatchAddToPlaylistSheet(target: target) { message in
+                exitMultiSelect()
                 showToast(message)
             }
         }
@@ -461,6 +470,7 @@ public struct AlbumDetailView: View {
                 selectedTrackIDs.insert(trackID)
             }
         }
+        syncSelectionBar()
     }
 
     private func exitMultiSelect() {
@@ -468,6 +478,7 @@ public struct AlbumDetailView: View {
             isMultiSelecting = false
             selectedTrackIDs.removeAll()
         }
+        env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
     }
 
     private func toggleSelection(_ id: UUID) {
@@ -476,6 +487,7 @@ public struct AlbumDetailView: View {
         } else {
             selectedTrackIDs.insert(id)
         }
+        syncSelectionBar()
     }
 
     private func toggleSelectAll() {
@@ -484,6 +496,26 @@ public struct AlbumDetailView: View {
         } else {
             selectedTrackIDs = Set(tracks.map(\.id))
         }
+        syncSelectionBar()
+    }
+
+    private func syncSelectionBar() {
+        guard isMultiSelecting else {
+            env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
+            return
+        }
+        env.activeTrackSelectionBar = TrackSelectionBarModel(
+            id: selectionBarOwnerID,
+            selectedCount: selectedTrackIDs.count,
+            totalCount: tracks.count,
+            onSelectAllToggle: { toggleSelectAll() },
+            onPlay: { performBatchAction(.play) },
+            onPlayNext: { performBatchAction(.playNext) },
+            onAddToQueue: { performBatchAction(.enqueue) },
+            onAddToPlaylist: { openSelectedTracksPlaylistPicker() },
+            onToggleFavorite: { performBatchFavorite() },
+            onCancel: { exitMultiSelect() }
+        )
     }
 
     private var orderedSelectedTracks: [Track] {
@@ -532,7 +564,6 @@ public struct AlbumDetailView: View {
             suggestedPlaylistName: nil,
             artworkHash: album.effectiveArtworkHash
         )
-        exitMultiSelect()
     }
 
     private func toggleFavorite(track: Track, at index: Int) async {

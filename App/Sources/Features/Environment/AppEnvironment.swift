@@ -21,6 +21,45 @@ public enum ScanState: Sendable, Equatable {
     }
 }
 
+/// Live multi-select bar payload rendered by `RootTabView` strictly above `MiniPlayerBar`.
+@MainActor
+public struct TrackSelectionBarModel: Identifiable {
+    public let id: UUID
+    public let selectedCount: Int
+    public let totalCount: Int
+    public let onSelectAllToggle: () -> Void
+    public let onPlay: () -> Void
+    public let onPlayNext: () -> Void
+    public let onAddToQueue: () -> Void
+    public let onAddToPlaylist: () -> Void
+    public let onToggleFavorite: (() -> Void)?
+    public let onCancel: () -> Void
+
+    public init(
+        id: UUID,
+        selectedCount: Int,
+        totalCount: Int,
+        onSelectAllToggle: @escaping () -> Void,
+        onPlay: @escaping () -> Void,
+        onPlayNext: @escaping () -> Void,
+        onAddToQueue: @escaping () -> Void,
+        onAddToPlaylist: @escaping () -> Void,
+        onToggleFavorite: (() -> Void)? = nil,
+        onCancel: @escaping () -> Void
+    ) {
+        self.id = id
+        self.selectedCount = selectedCount
+        self.totalCount = totalCount
+        self.onSelectAllToggle = onSelectAllToggle
+        self.onPlay = onPlay
+        self.onPlayNext = onPlayNext
+        self.onAddToQueue = onAddToQueue
+        self.onAddToPlaylist = onAddToPlaylist
+        self.onToggleFavorite = onToggleFavorite
+        self.onCancel = onCancel
+    }
+}
+
 /// Shared application environment injected via `.environment(env)` at the root of the SwiftUI hierarchy.
 /// Coordinates persistence (`AppDatabase` + `KeychainStore`), remote providers, incremental scanning,
 /// artwork caching, audio playback, and dynamic theming.
@@ -53,6 +92,16 @@ public final class AppEnvironment {
 
     /// Optional shared request to switch tabs or expand Now Playing from nested views.
     public var shouldPresentNowPlaying: Bool = false
+
+    /// Active Symfonium-style multi-select pill bar rendered in `RootTabView.bottomChrome`
+    /// so it always floats cleanly above `MiniPlayerBar` and the tab bar on every iOS version.
+    public var activeTrackSelectionBar: TrackSelectionBarModel?
+
+    public func clearTrackSelectionBar(ownerID: UUID) {
+        if activeTrackSelectionBar?.id == ownerID {
+            activeTrackSelectionBar = nil
+        }
+    }
 
     /// Persisted search state so closing and reopening Search keeps previous results ready to tap.
     public var lastSearchQuery: String = "" {

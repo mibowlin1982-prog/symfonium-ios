@@ -259,7 +259,12 @@ public struct FloatingTrackSelectionBar: View {
             actionIcon("play.fill", label: "播放已選歌曲", action: onPlay)
             actionIcon("text.line.first.and.arrowtriangle.forward", label: "下一首播放", action: onPlayNext)
             actionIcon("text.line.last.and.arrowtriangle.forward", label: "加入佇列", action: onAddToQueue)
-            actionIcon("music.note.list", label: "加入到播放清單", action: onAddToPlaylist)
+            actionIcon(
+                "music.note.list",
+                label: "加入到播放清單",
+                tint: hasSelection ? OlienPalette.primaryAccent : Color.secondary.opacity(0.42),
+                action: onAddToPlaylist
+            )
 
             if let onToggleFavorite {
                 actionIcon("heart", label: "加入最愛", action: onToggleFavorite)
@@ -306,26 +311,27 @@ public struct FloatingTrackSelectionBar: View {
         .background(
             Capsule(style: .continuous)
                 .fill(OlienPalette.surfaceElevated)
-                .shadow(color: Color.black.opacity(0.26), radius: 14, x: 0, y: 6)
+                .shadow(color: Color.black.opacity(0.42), radius: 14, x: 0, y: 6)
         )
         .overlay(
             Capsule(style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.9)
         )
-        .padding(.horizontal, 12)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 2)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     private func actionIcon(
         _ systemImage: String,
         label: String,
+        tint: Color? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(hasSelection ? Color.primary : Color.secondary.opacity(0.42))
+                .foregroundStyle(tint ?? (hasSelection ? Color.primary : Color.secondary.opacity(0.42)))
                 .frame(width: 32, height: 36)
                 .contentShape(Rectangle())
         }

@@ -23,6 +23,7 @@ public struct SongsTabView: View {
     @State private var showFilterBar: Bool = false
     @State private var isMultiSelecting: Bool = false
     @State private var selectedTrackIDs: Set<UUID> = []
+    @State private var selectionBarOwnerID = UUID()
     @State private var isLoading: Bool = true
     @State private var isPresentingSearch: Bool = false
     @State private var navigationAlbum: AlbumSummary?
@@ -120,31 +121,16 @@ public struct SongsTabView: View {
 
                 if let toastMessage {
                     LibraryToastBanner(message: toastMessage)
-                        .padding(.bottom, isMultiSelecting ? 54 : 0)
-                }
-
-                if isMultiSelecting {
-                    FloatingTrackSelectionBar(
-                        selectedCount: selectedTrackIDs.count,
-                        totalCount: filteredSongs.count,
-                        onSelectAllToggle: {
-                            let visible = filteredSongs
-                            if selectedTrackIDs.count == visible.count {
-                                selectedTrackIDs.removeAll()
-                            } else {
-                                selectedTrackIDs = Set(visible.map(\.id))
-                            }
-                        },
-                        onPlay: { performBatch(.play) },
-                        onPlayNext: { performBatch(.playNext) },
-                        onAddToQueue: { performBatch(.enqueue) },
-                        onAddToPlaylist: openSelectedSongsPlaylistPicker,
-                        onToggleFavorite: { performBatchFavorite() },
-                        onCancel: exitMultiSelect
-                    )
                 }
             }
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isMultiSelecting)
+            .onDisappear {
+                env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
+            }
+            .onChange(of: filteredSongs.count) { _, _ in
+                if isMultiSelecting {
+                    syncSelectionBar()
+                }
+            }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $navigationAlbum) { album in
                 AlbumDetailView(album: album)
@@ -164,6 +150,7 @@ public struct SongsTabView: View {
             }
             .sheet(item: $batchPlaylistTarget) { target in
                 BatchAddToPlaylistSheet(target: target) { message in
+                    exitMultiSelect()
                     showToast(message)
                 }
             }
@@ -228,6 +215,7 @@ public struct SongsTabView: View {
                         selectedTrackIDs.removeAll()
                     }
                 }
+                syncSelectionBar()
             } label: {
                 Image(systemName: isMultiSelecting ? "checklist.checked" : "checklist")
                     .font(.system(size: 16, weight: .medium))
@@ -398,6 +386,7 @@ public struct SongsTabView: View {
                                     isMultiSelecting = true
                                     selectedTrackIDs.insert(track.id)
                                 }
+                                syncSelectionBar()
                             },
                             onToggleFavorite: {
                                 Task {
@@ -469,6 +458,7 @@ public struct SongsTabView: View {
         } else {
             selectedTrackIDs.insert(id)
         }
+        syncSelectionBar()
     }
 
     private enum BatchAction {
@@ -517,7 +507,6 @@ public struct SongsTabView: View {
             suggestedPlaylistName: nil,
             artworkHash: chosen.first.map { env.effectiveArtworkHash(for: $0) }
         )
-        exitMultiSelect()
     }
 
     private func exitMultiSelect() {
@@ -525,6 +514,34 @@ public struct SongsTabView: View {
             isMultiSelecting = false
             selectedTrackIDs.removeAll()
         }
+        env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
+    }
+
+    private func syncSelectionBar() {
+        guard isMultiSelecting else {
+            env.clearTrackSelectionBar(ownerID: selectionBarOwnerID)
+            return
+        }
+        let visible = filteredSongs
+        env.activeTrackSelectionBar = TrackSelectionBarModel(
+            id: selectionBarOwnerID,
+            selectedCount: selectedTrackIDs.count,
+            totalCount: visible.count,
+            onSelectAllToggle: {
+                if selectedTrackIDs.count == visible.count {
+                    selectedTrackIDs.removeAll()
+                } else {
+                    selectedTrackIDs = Set(visible.map(\.id))
+                }
+                syncSelectionBar()
+            },
+            onPlay: { performBatch(.play) },
+            onPlayNext: { performBatch(.playNext) },
+            onAddToQueue: { performBatch(.enqueue) },
+            onAddToPlaylist: { openSelectedSongsPlaylistPicker() },
+            onToggleFavorite: { performBatchFavorite() },
+            onCancel: { exitMultiSelect() }
+        )
     }
 
     private func loadSongs() async {
