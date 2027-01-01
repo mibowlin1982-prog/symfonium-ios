@@ -125,6 +125,16 @@ public struct AlbumDetailView: View {
                             systemImage: hasAnyFavorite ? "heart.slash" : "heart"
                         )
                     }
+                    Divider()
+                    Button {
+                        Task {
+                            showToast("正在重新抓取封面…")
+                            let ok = await env.refreshAlbumArtwork(for: album, tracks: tracks)
+                            showToast(ok ? "已更新專輯封面" : "找不到可用的封面")
+                        }
+                    } label: {
+                        Label("重新抓取封面", systemImage: "photo.badge.arrow.down")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.body)

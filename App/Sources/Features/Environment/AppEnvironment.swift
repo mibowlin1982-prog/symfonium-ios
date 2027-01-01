@@ -59,11 +59,15 @@ public final class AppEnvironment {
     public var lastSearchAlbums: [AlbumSummary] = []
     public var lastSearchArtists: [ArtistSummary] = []
     public var lastSearchTracks: [Track] = []
+    /// Recent search queries persisted across app restarts for quick one-tap re-search.
+    public private(set) var searchHistory: [String] = []
 
     private let artworkDirectory: URL
     private let lastScanDatesDefaultsKey = "com.olien.player.lastScanDates.v1"
     private let pendingScanIDsDefaultsKey = "com.olien.player.pendingScanIDs.v1"
     private let lastSearchQueryDefaultsKey = "com.olien.player.lastSearchQuery.v1"
+    private let searchHistoryDefaultsKey = "com.olien.player.searchHistory.v1"
+    private let maxSearchHistoryCount = 20
     private let artworkSchemaVersionKey = "com.olien.player.artworkSchemaVersion"
     private let currentArtworkSchemaVersion = 2
     private let metadataSchemaVersionKey = "com.olien.player.metadataSchemaVersion"
@@ -122,6 +126,7 @@ public final class AppEnvironment {
         loadLastScanDates()
         loadPendingScanServerIDs()
         self.lastSearchQuery = UserDefaults.standard.string(forKey: lastSearchQueryDefaultsKey) ?? ""
+        self.searchHistory = UserDefaults.standard.stringArray(forKey: searchHistoryDefaultsKey) ?? []
 
         playerEngine.onTrackChanged = { [weak self] track in
             Task { @MainActor [weak self] in
@@ -550,22 +555,143 @@ public final class AppEnvironment {
             return size == .grid300 ? urls.gridURL : urls.nowPlayingURL
         }
 
-        // Priority 2: Folder sidecar artwork (cover.jpg, folder.jpg, front.jpg, cover.png).
+        // Priority 2: Folder sidecar artwork ONLY when the parent folder matches the album title
+        // (prevents an artist-level cover.jpg/folder.jpg from polluting unrelated albums in the same folder).
         let parentDir = RemotePathUtilities.normalizePath((track.filePath as NSString).deletingLastPathComponent)
-        let entries = (try? await provider.listDirectory(path: parentDir)) ?? []
-        let resolution = try? await artworkCache.resolveArtwork(
-            albumHash: hash,
-            albumTitle: track.albumTitle,
-            artistName: track.artistName,
-            embeddedArtData: nil,
-            directoryEntries: entries,
-            provider: provider
-        )
-        if case .cached(let gridURL, let nowPlayingURL, _) = resolution {
-            ArtworkRefreshCenter.shared.notifyCached(hash: hash)
-            return size == .grid300 ? gridURL : nowPlayingURL
+        if Self.folderMatchesAlbum(folderPath: parentDir, albumTitle: track.albumTitle) {
+            let entries = (try? await provider.listDirectory(path: parentDir)) ?? []
+            let resolution = try? await artworkCache.resolveArtwork(
+                albumHash: hash,
+                albumTitle: track.albumTitle,
+                artistName: track.artistName,
+                embeddedArtData: nil,
+                directoryEntries: entries,
+                provider: provider
+            )
+            if case .cached(let gridURL, let nowPlayingURL, _) = resolution {
+                ArtworkRefreshCenter.shared.notifyCached(hash: hash)
+                return size == .grid300 ? gridURL : nowPlayingURL
+            }
         }
         return nil
+    }
+
+    /// Force-reloads artwork for an album, strictly prioritizing Disc 1 Track 1's embedded cover
+    /// over bonus/single tracks that may carry a different single cover (e.g. Love Story on Uncontrolled).
+    @discardableResult
+    public func refreshAlbumArtwork(for album: AlbumSummary, tracks: [Track]) async -> Bool {
+        let hash = album.effectiveArtworkHash
+        let sorted = tracks.sorted { lhs, rhs in
+            let lDisc = max(1, lhs.discNumber ?? 1)
+            let rDisc = max(1, rhs.discNumber ?? 1)
+            if lDisc != rDisc { return lDisc < rDisc }
+            let lTrack = lhs.trackNumber ?? Int.max
+            let rTrack = rhs.trackNumber ?? Int.max
+            if lTrack != rTrack { return lTrack < rTrack }
+            return lhs.filePath.localizedCaseInsensitiveCompare(rhs.filePath) == .orderedAscending
+        }
+
+        guard let firstServerID = sorted.first?.serverID,
+              let provider = await makeProvider(for: firstServerID) else {
+            return false
+        }
+
+        let tagReader = HeaderOnlyTagReader()
+        for track in sorted.prefix(6) {
+            if let tags = try? await tagReader.readTags(
+                path: track.filePath,
+                fileSize: track.fileSize > 0 ? track.fileSize : nil,
+                provider: provider
+            ) {
+                var imageData: Data?
+                if let data = tags.coverArtData, !data.isEmpty, ArtworkCache.isCompleteImageData(data) {
+                    imageData = data
+                } else if let range = tags.coverArtRange {
+                    let length = Int(min(Int64(8 * 1024 * 1024), max(0, range.upperBound - range.lowerBound)))
+                    if length > 0,
+                       let fetched = try? await provider.readRange(
+                           path: track.filePath,
+                           offset: range.lowerBound,
+                           length: length
+                       ),
+                       ArtworkCache.isCompleteImageData(fetched) {
+                        imageData = fetched
+                    }
+                }
+                if let imageData,
+                   (try? await artworkCache.storeArtwork(imageData, albumHash: hash)) != nil {
+                    ArtworkRefreshCenter.shared.notifyCached(hash: hash)
+                    AppLogger.shared.info("Artwork", "Manually refreshed album cover (disc=\(track.discNumber ?? 1), track=\(track.trackNumber ?? 0), bytes=\(imageData.count))")
+                    return true
+                }
+            }
+        }
+
+        // Fallback to sidecar only if folder matches album title.
+        if let firstTrack = sorted.first {
+            let parentDir = RemotePathUtilities.normalizePath((firstTrack.filePath as NSString).deletingLastPathComponent)
+            if Self.folderMatchesAlbum(folderPath: parentDir, albumTitle: album.title) {
+                let entries = (try? await provider.listDirectory(path: parentDir)) ?? []
+                if let sidecar = ArtworkCache.findSidecarArtwork(in: entries) {
+                    let length = Int(min(Int64(8 * 1024 * 1024), max(1, sidecar.size ?? Int64(8 * 1024 * 1024))))
+                    if let data = try? await provider.readRange(path: sidecar.path, offset: 0, length: length),
+                       (try? await artworkCache.storeArtwork(data, albumHash: hash)) != nil {
+                        ArtworkRefreshCenter.shared.notifyCached(hash: hash)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    // MARK: - Search History Persistence
+
+    public func recordSearchQuery(_ rawQuery: String) {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var updated = searchHistory.filter { $0.localizedCaseInsensitiveCompare(trimmed) != .orderedSame }
+        updated.insert(trimmed, at: 0)
+        if updated.count > maxSearchHistoryCount {
+            updated = Array(updated.prefix(maxSearchHistoryCount))
+        }
+        searchHistory = updated
+        UserDefaults.standard.set(updated, forKey: searchHistoryDefaultsKey)
+    }
+
+    public func removeSearchHistoryItem(_ query: String) {
+        let updated = searchHistory.filter { $0 != query }
+        searchHistory = updated
+        UserDefaults.standard.set(updated, forKey: searchHistoryDefaultsKey)
+    }
+
+    public func clearSearchHistory() {
+        searchHistory = []
+        UserDefaults.standard.removeObject(forKey: searchHistoryDefaultsKey)
+    }
+
+    /// Returns `true` when the parent directory name matches the album title (or album title is missing),
+    /// guarding against artist-level `cover.jpg` / `folder.jpg` bleeding into unrelated albums.
+    nonisolated fileprivate static func folderMatchesAlbum(folderPath: String, albumTitle: String?) -> Bool {
+        guard let album = albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty else {
+            return true
+        }
+        var folderName = (folderPath as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerFolder = folderName.lowercased()
+        if lowerFolder.hasPrefix("cd") || lowerFolder.hasPrefix("disc") || lowerFolder.hasPrefix("disk") {
+            let prefixLen = lowerFolder.hasPrefix("cd") ? 2 : 4
+            let suffix = folderName.dropFirst(prefixLen).trimmingCharacters(in: .whitespaces)
+            if !suffix.isEmpty && suffix.allSatisfy(\.isNumber) {
+                folderName = ((folderPath as NSString).deletingLastPathComponent as NSString).lastPathComponent
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let normFolder = folderName.precomposedStringWithCanonicalMapping.lowercased()
+        let normAlbum = album.precomposedStringWithCanonicalMapping.lowercased()
+        guard !normFolder.isEmpty, normFolder != "/", normFolder != "music" else {
+            return false
+        }
+        return normFolder.contains(normAlbum) || normAlbum.contains(normFolder)
     }
 
     /// Resolves embedded or remote sidecar `.lrc` / `.txt` lyrics for `track`.
@@ -766,16 +892,30 @@ public final class AppEnvironment {
     }
 }
 
-/// Tracks album hashes already completed or retried during a single scan pass so a missing
-/// cover on track 1 doesn't permanently block later tracks in the same album from supplying art.
+/// Tracks album hashes already completed or retried during a single scan pass, and remembers
+/// the lowest `(disc, track)` rank that provided the cached artwork so Track 1 Disc 1 can
+/// replace a single cover accidentally written earlier by a concurrent bonus track.
 private actor ScanArtworkAttemptTracker {
-    private var completedHashes: Set<String> = []
+    private var bestTrackRankByHash: [String: Int] = [:]
     private var attemptCounts: [String: Int] = [:]
-    private let maxAttemptsPerHash = 3
+    private let maxAttemptsPerHash = 4
 
-    func shouldAttempt(hash: String) -> Bool {
-        if completedHashes.contains(hash) {
-            return false
+    /// Lower rank is higher priority (Disc 1 Track 1 = 1001; unknown = 999999).
+    static func trackRank(discNumber: Int?, trackNumber: Int?) -> Int {
+        guard let trackNumber, trackNumber > 0 else { return 999_999 }
+        let disc = max(1, discNumber ?? 1)
+        return disc * 1000 + trackNumber
+    }
+
+    func shouldAttempt(hash: String, discNumber: Int?, trackNumber: Int?, isAlreadyCached: Bool) -> Bool {
+        let rank = Self.trackRank(discNumber: discNumber, trackNumber: trackNumber)
+        if let best = bestTrackRankByHash[hash] {
+            // Allow Track 1 Disc 1 to replace a cover written by a higher track number.
+            return rank < best && rank <= 1001
+        }
+        if isAlreadyCached {
+            // Existing cache on disk from an unknown track: still allow Track 1 Disc 1 to upgrade it once.
+            return rank <= 1001
         }
         let count = attemptCounts[hash, default: 0]
         guard count < maxAttemptsPerHash else {
@@ -785,8 +925,13 @@ private actor ScanArtworkAttemptTracker {
         return true
     }
 
-    func markCompleted(hash: String) {
-        completedHashes.insert(hash)
+    func markCompleted(hash: String, discNumber: Int?, trackNumber: Int?) {
+        let rank = Self.trackRank(discNumber: discNumber, trackNumber: trackNumber)
+        if let existing = bestTrackRankByHash[hash] {
+            bestTrackRankByHash[hash] = min(existing, rank)
+        } else {
+            bestTrackRankByHash[hash] = rank
+        }
     }
 }
 
@@ -836,10 +981,14 @@ private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
 
         if let artworkCache {
             let alreadyCached = await artworkCache.cachedArtworkURL(albumHash: artHash, size: .grid300) != nil
-            if alreadyCached {
-                await tracker.markCompleted(hash: artHash)
-            } else if await tracker.shouldAttempt(hash: artHash) {
+            if await tracker.shouldAttempt(
+                hash: artHash,
+                discNumber: tags.discNumber,
+                trackNumber: tags.trackNumber,
+                isAlreadyCached: alreadyCached
+            ) {
                 var artworkData = tags.coverArtData
+                var sourceLabel = "embedded"
                 if artworkData == nil, let range = tags.coverArtRange {
                     let length = Int(min(Int64(8 * 1024 * 1024), max(0, range.upperBound - range.lowerBound)))
                     if length > 0 {
@@ -850,8 +999,10 @@ private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
                         )
                     }
                 }
-                // Fallback to sidecar cover image already discovered in the same directory (zero extra listDirectory!).
-                if (artworkData == nil || artworkData?.isEmpty == true), !directoryEntries.isEmpty {
+                // Fallback to sidecar ONLY when folder name matches album title (prevents artist-folder cover bleed).
+                if (artworkData == nil || artworkData?.isEmpty == true),
+                   !directoryEntries.isEmpty,
+                   AppEnvironment.folderMatchesAlbum(folderPath: parentDir, albumTitle: tags.album) {
                     let fileEntries = directoryEntries.map {
                         RemoteFileEntry(
                             name: $0.name,
@@ -870,12 +1021,21 @@ private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
                             offset: 0,
                             length: length
                         )
+                        sourceLabel = "sidecar"
                     }
                 }
                 if let artworkData, !artworkData.isEmpty {
                     if (try? await artworkCache.storeArtwork(artworkData, albumHash: artHash)) != nil {
-                        await tracker.markCompleted(hash: artHash)
+                        await tracker.markCompleted(
+                            hash: artHash,
+                            discNumber: tags.discNumber,
+                            trackNumber: tags.trackNumber
+                        )
                         onArtworkCached?(artHash)
+                        AppLogger.shared.info(
+                            "Artwork",
+                            "Cached cover (album='\(resolvedAlbum ?? "?")', src=\(sourceLabel), disc=\(tags.discNumber ?? 1), track=\(tags.trackNumber ?? 0), bytes=\(artworkData.count))"
+                        )
                     }
                 }
             }

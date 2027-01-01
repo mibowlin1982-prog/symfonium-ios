@@ -46,6 +46,7 @@ public final class CastSessionCoordinator {
     private var positionSyncTask: Task<Void, Never>?
     private var isObservingSessionManager = false
     private weak var observedRemoteMediaClient: GCKRemoteMediaClient?
+    private var activeSessionID: String?
 
     /// Configures `GCKCastContext` once at app launch with `kGCKDefaultMediaReceiverApplicationID` (`CC1AD845`).
     public static func configureCastContext() {
@@ -80,7 +81,7 @@ public final class CastSessionCoordinator {
 
     private func wireCastCallbacks(to engine: AudioPlayerEngine) {
         engine.onCastLoadQueue = { [weak self] startPosition in
-            await self?.syncCurrentQueueToCast(startPosition: startPosition)
+            await self?.syncCurrentQueueToCast(startPosition: startPosition, reason: "trackSwitch")
         }
         engine.onCastPlayPause = { [weak self] in
             self?.togglePlayPause()
@@ -179,9 +180,14 @@ public final class CastSessionCoordinator {
     }
 
     /// Loads the current `AudioPlayerEngine` queue onto the active Cast session.
-    /// - Parameter startPosition: Explicit play position (e.g. `0` when user taps a new song);
-    ///   defaults to `audioEngine.elapsedTime` when handing off an active local session.
-    public func syncCurrentQueueToCast(startPosition: TimeInterval? = nil) async {
+    /// - Parameters:
+    ///   - startPosition: Explicit play position (e.g. `0` when user taps a new song);
+    ///     defaults to `audioEngine.elapsedTime` when handing off an active local session.
+    ///   - reason: Short diagnostic tag identifying what triggered the queue load.
+    public func syncCurrentQueueToCast(
+        startPosition: TimeInterval? = nil,
+        reason: String = "manual"
+    ) async {
         guard let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession,
               let remoteClient = session.remoteMediaClient,
               let audioEngine else {
@@ -207,7 +213,7 @@ public final class CastSessionCoordinator {
 
         AppLogger.shared.info(
             "Cast",
-            "Loading \(items.count) items onto Cast '\(connectedDeviceName ?? "Chromecast")' (startIndex=\(startIndex), startPos=\(String(format: "%.1f", resolvedStartPosition))s)"
+            "Loading \(items.count) items onto Cast '\(connectedDeviceName ?? "Chromecast")' (startIndex=\(startIndex), startPos=\(String(format: "%.1f", resolvedStartPosition))s, reason=\(reason))"
         )
         remoteClient.queueLoad(items, with: options)
     }
@@ -241,6 +247,55 @@ public final class CastSessionCoordinator {
     }
 
     fileprivate func handleSessionStarted(_ session: GCKCastSession) {
+        let sessionID = session.sessionID
+        let existingState = session.remoteMediaClient?.mediaStatus?.playerState ?? .unknown
+        let savedLocalPosition = audioEngine?.elapsedTime ?? 0
+        let isSameActiveSession = (isConnected && sessionID != nil && sessionID == activeSessionID)
+
+        AppLogger.shared.info(
+            "Cast",
+            "Session started '\(session.device.friendlyName ?? "Chromecast")' (id=\(sessionID ?? "nil"), same=\(isSameActiveSession), existingState=\(existingState.rawValue), localPos=\(String(format: "%.1f", savedLocalPosition))s)"
+        )
+
+        activeSessionID = sessionID
+        isConnecting = false
+        isConnected = true
+        lastError = nil
+        connectedDeviceName = session.device.friendlyName
+        deviceVolume = session.currentDeviceVolume
+
+        attachRemoteMediaClientObserver(session.remoteMediaClient)
+        audioEngine?.handleCastDidConnect()
+
+        let receiverAlreadyActive = (existingState == .playing || existingState == .buffering || existingState == .paused)
+
+        Task {
+            do {
+                if !isProxyRunning {
+                    _ = try await proxy.start()
+                    isProxyRunning = true
+                }
+                if !isSameActiveSession && !receiverAlreadyActive {
+                    await syncCurrentQueueToCast(startPosition: savedLocalPosition, reason: "sessionStart")
+                }
+                startPositionSyncTimer()
+                syncNowPlayingInfo()
+            } catch {
+                isProxyRunning = false
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    fileprivate func handleSessionResumed(_ session: GCKCastSession) {
+        let sessionID = session.sessionID
+        let existingState = session.remoteMediaClient?.mediaStatus?.playerState ?? .unknown
+        AppLogger.shared.info(
+            "Cast",
+            "Session resumed '\(session.device.friendlyName ?? "Chromecast")' (id=\(sessionID ?? "nil"), state=\(existingState.rawValue)) — preserving current playback"
+        )
+
+        activeSessionID = sessionID
         isConnecting = false
         isConnected = true
         lastError = nil
@@ -252,9 +307,13 @@ public final class CastSessionCoordinator {
 
         Task {
             do {
-                _ = try await proxy.start()
-                isProxyRunning = true
-                await syncCurrentQueueToCast(startPosition: nil)
+                if !isProxyRunning {
+                    _ = try await proxy.start()
+                    isProxyRunning = true
+                }
+                if let status = session.remoteMediaClient?.mediaStatus {
+                    handleMediaStatusUpdated(status)
+                }
                 startPositionSyncTimer()
                 syncNowPlayingInfo()
             } catch {
@@ -266,11 +325,16 @@ public final class CastSessionCoordinator {
 
     fileprivate func handleSessionEnded(error: Error?) {
         let resumePosition = currentStreamPosition > 0 ? currentStreamPosition : nil
+        AppLogger.shared.info(
+            "Cast",
+            "Session ended (resumePos=\(resumePosition.map { String(format: "%.1f", $0) } ?? "nil")s, err=\(error?.localizedDescription ?? "none"))"
+        )
 
         positionSyncTask?.cancel()
         positionSyncTask = nil
         observedRemoteMediaClient?.remove(delegateBridge)
         observedRemoteMediaClient = nil
+        activeSessionID = nil
 
         isConnecting = false
         isConnected = false
@@ -408,7 +472,7 @@ private final class CastSDKDelegateBridge: NSObject, GCKSessionManagerListener, 
         nonisolated(unsafe) let sessionRef = castSession
         let owner = self.owner
         Task { @MainActor [weak owner] in
-            owner?.handleSessionStarted(sessionRef)
+            owner?.handleSessionResumed(sessionRef)
         }
     }
 

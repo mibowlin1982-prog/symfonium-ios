@@ -290,8 +290,7 @@ public struct NowPlayingView: View {
                 Button {
                     onTapCast()
                 } label: {
-                    Image(systemName: engine.isCastActive ? "tv.badge.wifi.fill" : "tv.badge.wifi")
-                        .font(.system(size: 15, weight: .semibold))
+                    GoogleCastIcon(isActive: engine.isCastActive, size: 17)
                         .foregroundStyle(
                             engine.isCastActive
                                 ? warmPalette.accent.swiftUIColor
@@ -659,8 +658,7 @@ public struct NowPlayingView: View {
                 // Subtle audio quality / cast pill
                 HStack(spacing: 5) {
                     if engine.isCastActive, let castDeviceName, !castDeviceName.isEmpty {
-                        Image(systemName: "tv.badge.wifi.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                        GoogleCastIcon(isActive: true, size: 12, lineWidth: 1.4)
                         Text("投放至 \(castDeviceName)")
                     } else {
                         Text(qualityPillText(for: track))

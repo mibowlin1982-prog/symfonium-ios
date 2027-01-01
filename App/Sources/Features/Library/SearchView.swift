@@ -275,12 +275,23 @@ public struct SearchView: View {
                 placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "搜尋歌曲、專輯、演出者或曲風…"
             )
+            .onSubmit(of: .search) {
+                env.recordSearchQuery(queryText)
+            }
             .onChange(of: queryText) { _, newValue in
                 viewModel?.query = newValue
             }
             .onChange(of: filterState) { _, newValue in
                 viewModel?.filterState = newValue
                 env.lastSearchFilterState = newValue
+            }
+            .onDisappear {
+                let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty,
+                   let vm = viewModel,
+                   (!vm.albums.isEmpty || !vm.artists.isEmpty || !vm.results.isEmpty) {
+                    env.recordSearchQuery(trimmed)
+                }
             }
             .task {
                 if viewModel == nil {
@@ -308,11 +319,15 @@ public struct SearchView: View {
         let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
         if let vm = viewModel {
             if trimmed.isEmpty {
-                LibraryEmptyStateView(
-                    systemImage: "magnifyingglass",
-                    title: "搜尋你的音樂庫",
-                    message: "支援 FTS5 全文搜尋與中文關鍵字比對，可快速找到歌曲、專輯、演出者與曲風。"
-                )
+                if env.searchHistory.isEmpty {
+                    LibraryEmptyStateView(
+                        systemImage: "magnifyingglass",
+                        title: "搜尋你的音樂庫",
+                        message: "支援 FTS5 全文搜尋與中文關鍵字比對，可快速找到歌曲、專輯、演出者與曲風。"
+                    )
+                } else {
+                    searchHistorySection
+                }
             } else if vm.isSearching && vm.results.isEmpty && vm.albums.isEmpty && vm.artists.isEmpty {
                 ProgressView("搜尋中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,6 +373,77 @@ public struct SearchView: View {
         }
     }
 
+    private var searchHistorySection: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("最近搜尋")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Button("清除") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            env.clearSearchHistory()
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(OlienPalette.primaryAccent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                LazyVStack(spacing: 0) {
+                    ForEach(env.searchHistory, id: \.self) { term in
+                        HStack(spacing: 12) {
+                            Button {
+                                queryText = term
+                                env.recordSearchQuery(term)
+                                viewModel?.query = term
+                                Task {
+                                    await viewModel?.executeSearch(query: term)
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                    Text(term)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .frame(minHeight: 46)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    env.removeSearchHistoryItem(term)
+                                }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("移除搜尋紀錄 \(term)")
+                        }
+                        .padding(.horizontal, 16)
+
+                        Divider()
+                            .padding(.leading, 44)
+                            .opacity(0.45)
+                    }
+                }
+            }
+            .padding(.bottom, 118)
+        }
+    }
+
     private func matchingAlbumsSection(_ albums: [AlbumSummary]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader(title: "專輯", showChevron: false)
@@ -390,6 +476,9 @@ public struct SearchView: View {
                             .frame(width: 112)
                         }
                         .buttonStyle(.plain)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            env.recordSearchQuery(queryText)
+                        })
                     }
                 }
                 .padding(.horizontal, 16)
@@ -425,6 +514,9 @@ public struct SearchView: View {
                             .frame(width: 88)
                         }
                         .buttonStyle(.plain)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            env.recordSearchQuery(queryText)
+                        })
                     }
                 }
                 .padding(.horizontal, 16)
@@ -446,6 +538,7 @@ public struct SearchView: View {
                     showAlbumInSubtitle: true,
                     isCurrentlyPlaying: isCurrent,
                     onTap: {
+                        env.recordSearchQuery(queryText)
                         Task { await env.play(tracks: tracks, startIndex: index) }
                     },
                     onToggleFavorite: {
