@@ -46,14 +46,14 @@ extension AppEnvironment {
             description: description,
             trackIDs: trackIDs
         )
-        libraryVersion &+= 1
+        bumpLibraryVersion()
         return created
     }
 
     /// Renames a playlist without modifying its description.
     public func renamePlaylist(id: UUID, name: String) async throws {
         try await database.renamePlaylist(id: id, name: name)
-        libraryVersion &+= 1
+        bumpLibraryVersion()
     }
 
     /// Updates both name and description of a playlist.
@@ -64,14 +64,14 @@ extension AppEnvironment {
         description: String?
     ) async throws -> Playlist {
         let updated = try await database.updatePlaylist(id: id, name: name, description: description)
-        libraryVersion &+= 1
+        bumpLibraryVersion()
         return updated
     }
 
     /// Deletes a playlist and its ordered track links.
     public func deletePlaylist(id: UUID) async throws {
         try await database.deletePlaylist(id: id)
-        libraryVersion &+= 1
+        bumpLibraryVersion()
     }
 
     /// Adds a track to a playlist if not already present. Returns `true` if newly added.
@@ -85,7 +85,7 @@ extension AppEnvironment {
     public func addTrack(trackID: UUID, toPlaylist playlistID: UUID) async throws -> Bool {
         let added = try await database.addTrack(trackID: trackID, toPlaylist: playlistID)
         if added {
-            libraryVersion &+= 1
+            bumpLibraryVersion()
         }
         return added
     }
@@ -98,7 +98,7 @@ extension AppEnvironment {
             toPlaylist: playlistID
         )
         if addedCount > 0 {
-            libraryVersion &+= 1
+            bumpLibraryVersion()
         }
         return addedCount
     }
@@ -106,6 +106,6 @@ extension AppEnvironment {
     /// Removes a track from a playlist and compacts remaining track positions.
     public func removeTrack(trackID: UUID, fromPlaylist playlistID: UUID) async throws {
         try await database.removeTrack(trackID: trackID, fromPlaylist: playlistID)
-        libraryVersion &+= 1
+        bumpLibraryVersion()
     }
 }

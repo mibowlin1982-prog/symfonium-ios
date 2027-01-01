@@ -46,6 +46,11 @@ public final class AppEnvironment {
     /// so SwiftUI views can `.task(id: env.libraryVersion)` to refresh cleanly.
     public private(set) var libraryVersion: Int = 0
 
+    /// Internal helper allowing `AppEnvironment` extensions to notify SwiftUI observers of library mutations.
+    func bumpLibraryVersion() {
+        libraryVersion &+= 1
+    }
+
     /// Optional shared request to switch tabs or expand Now Playing from nested views.
     public var shouldPresentNowPlaying: Bool = false
 
