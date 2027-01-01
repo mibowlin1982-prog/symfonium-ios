@@ -38,7 +38,7 @@ public enum AudioRouteChangePolicy {
              .airPlay,
              .usbAudio,
              .lineOut,
-             .hdmi:
+             .HDMI:
             return true
         default:
             return false
