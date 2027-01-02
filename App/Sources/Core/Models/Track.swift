@@ -45,9 +45,31 @@ public struct Track: Sendable, Identifiable, Codable, Hashable {
     public var lastPlayedAt: Date?
     public var addedAt: Date
 
+    // MARK: - CUE Sheet Virtual Track Metadata
+    public var cueSheetPath: String?
+    public var cueTrackNumber: Int?
+    public var cueStartTime: TimeInterval?
+    public var cueEndTime: TimeInterval?
+
     // MARK: - Offline Cache
     public var offlineCachedPath: String?
     public var isOfflineAvailable: Bool
+
+    /// Returns `true` when this track represents a virtual sub-track sliced from a `.cue` sheet.
+    public var isCueTrack: Bool {
+        cueSheetPath != nil || cueStartTime != nil
+    }
+
+    /// Start offset (in seconds) within the underlying lossless image file.
+    public var effectiveCueStartTime: TimeInterval {
+        max(0, cueStartTime ?? 0)
+    }
+
+    /// End offset (in seconds) within the underlying image file, or `nil` to play until EOF.
+    public var effectiveCueEndTime: TimeInterval? {
+        guard let cueEndTime, cueEndTime > effectiveCueStartTime else { return nil }
+        return cueEndTime
+    }
 
     public init(
         id: UUID = UUID(),
@@ -81,6 +103,10 @@ public struct Track: Sendable, Identifiable, Codable, Hashable {
         playCount: Int = 0,
         lastPlayedAt: Date? = nil,
         addedAt: Date = Date(),
+        cueSheetPath: String? = nil,
+        cueTrackNumber: Int? = nil,
+        cueStartTime: TimeInterval? = nil,
+        cueEndTime: TimeInterval? = nil,
         offlineCachedPath: String? = nil,
         isOfflineAvailable: Bool = false
     ) {
@@ -115,6 +141,10 @@ public struct Track: Sendable, Identifiable, Codable, Hashable {
         self.playCount = playCount
         self.lastPlayedAt = lastPlayedAt
         self.addedAt = addedAt
+        self.cueSheetPath = cueSheetPath
+        self.cueTrackNumber = cueTrackNumber
+        self.cueStartTime = cueStartTime
+        self.cueEndTime = cueEndTime
         self.offlineCachedPath = offlineCachedPath
         self.isOfflineAvailable = isOfflineAvailable
     }

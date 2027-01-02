@@ -601,6 +601,63 @@ final class PlaybackAndDSPTests: XCTestCase {
         XCTAssertEqual(queue.count, 3)
         XCTAssertEqual(queue.currentTrack?.title, "Track 1")
     }
+
+    func testCueRangeTrackDecoderSlicesAndSeeksRelatively() throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 1000, channels: 1)!
+        let fake = FakeLinearPCMDecoder(format: format, totalFrames: 20_000) // 20s total at 1000 Hz
+        let cue = try CueRangeTrackDecoder(underlying: fake, startSeconds: 5.0, endSeconds: 8.5)
+
+        XCTAssertEqual(cue.durationSeconds, 3.5, accuracy: 0.001)
+        XCTAssertEqual(fake.positionFrame, 5000)
+
+        var totalDecoded = 0
+        while true {
+            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+            try cue.decode(into: buf)
+            if buf.frameLength == 0 { break }
+            totalDecoded += Int(buf.frameLength)
+        }
+        XCTAssertEqual(totalDecoded, 3500)
+
+        // Seeking relative 1.2s jumps underlying decoder to 6.2s and yields 2.3s remaining.
+        try cue.seek(toSeconds: 1.2)
+        XCTAssertEqual(fake.positionFrame, 6200)
+        var remainingDecoded = 0
+        while true {
+            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+            try cue.decode(into: buf)
+            if buf.frameLength == 0 { break }
+            remainingDecoded += Int(buf.frameLength)
+        }
+        XCTAssertEqual(remainingDecoded, 2300)
+    }
+}
+
+private final class FakeLinearPCMDecoder: PCMTrackDecoder, @unchecked Sendable {
+    let outputFormat: AVAudioFormat
+    let sourceSampleRate: Double
+    let durationSeconds: TimeInterval
+    let supportsSeeking = true
+    let totalFrames: AVAudioFramePosition
+    var positionFrame: AVAudioFramePosition = 0
+
+    init(format: AVAudioFormat, totalFrames: AVAudioFramePosition) {
+        self.outputFormat = format
+        self.sourceSampleRate = format.sampleRate
+        self.totalFrames = totalFrames
+        self.durationSeconds = Double(totalFrames) / format.sampleRate
+    }
+
+    func seek(toSeconds seconds: TimeInterval) throws {
+        positionFrame = max(0, min(totalFrames, AVAudioFramePosition(seconds * sourceSampleRate)))
+    }
+
+    func decode(into buffer: AVAudioPCMBuffer) throws {
+        let remaining = max(0, totalFrames - positionFrame)
+        let count = AVAudioFrameCount(min(Int64(buffer.frameCapacity), remaining))
+        buffer.frameLength = count
+        positionFrame += AVAudioFramePosition(count)
+    }
 }
 
 private final class NoopRemoteProvider: RemoteMediaProvider, @unchecked Sendable {

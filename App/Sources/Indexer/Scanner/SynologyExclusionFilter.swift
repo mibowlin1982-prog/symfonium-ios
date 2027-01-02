@@ -7,7 +7,7 @@ import RemoteProviders
 public struct SynologyExclusionFilter: Sendable, Equatable {
     /// Supported lossless and lossy audio file extensions (lowercased, without leading dot).
     public static let supportedAudioExtensions: Set<String> = [
-        "flac", "alac", "m4a", "wav", "aiff", "aif",
+        "flac", "alac", "m4a", "wav", "ape", "aiff", "aif",
         "mp3", "aac", "opus", "ogg", "dsf", "dff"
     ]
 
@@ -45,6 +45,12 @@ public struct SynologyExclusionFilter: Sendable, Equatable {
         let ext = (name as NSString).pathExtension.lowercased()
         guard !ext.isEmpty else { return false }
         return allowedExtensions.contains(ext)
+    }
+
+    /// Returns `true` if the filename is a non-excluded `.cue` sheet.
+    public func isCueSheetFile(name: String) -> Bool {
+        guard !shouldExclude(name: name) else { return false }
+        return (name as NSString).pathExtension.lowercased() == "cue"
     }
 
     /// Returns `true` if the full path points to a non-excluded supported audio file.

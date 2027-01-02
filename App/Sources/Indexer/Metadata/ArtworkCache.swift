@@ -55,7 +55,14 @@ public actor ArtworkCache {
         "cover.jpg",
         "folder.jpg",
         "front.jpg",
-        "cover.png"
+        "cover.png",
+        "folder.png",
+        "front.png",
+        "cover.jpeg",
+        "folder.jpeg",
+        "front.jpeg",
+        "album.jpg",
+        "album.png"
     ]
 
     public let cacheDirectory: URL
@@ -214,7 +221,12 @@ public actor ArtworkCache {
     }
 
     /// Finds the highest-priority sidecar image in `entries`, matching filenames with NFC/NFD normalization.
-    public nonisolated static func findSidecarArtwork(in entries: [RemoteFileEntry]) -> RemoteFileEntry? {
+    /// When `allowAnyImageFallback` is `true` (used for CUE album folders), falls back to the largest
+    /// `.jpg`/`.jpeg`/`.png` image in the same folder if no standard cover filename is found.
+    public nonisolated static func findSidecarArtwork(
+        in entries: [RemoteFileEntry],
+        allowAnyImageFallback: Bool = false
+    ) -> RemoteFileEntry? {
         let fileEntries = entries.filter { !$0.isDirectory }
         for targetName in preferredSidecarFilenames {
             let targetNFC = targetName.precomposedStringWithCanonicalMapping.lowercased()
@@ -228,7 +240,13 @@ public actor ArtworkCache {
                 return match
             }
         }
-        return nil
+        guard allowAnyImageFallback else { return nil }
+        let imageCandidates = fileEntries.filter { entry in
+            let lower = entry.name.lowercased()
+            guard !lower.hasPrefix(".") else { return false }
+            return lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".png")
+        }
+        return imageCandidates.max { ($0.size ?? 0) < ($1.size ?? 0) }
     }
 
     /// Generates a deterministic monogram placeholder from the album title or artist name.

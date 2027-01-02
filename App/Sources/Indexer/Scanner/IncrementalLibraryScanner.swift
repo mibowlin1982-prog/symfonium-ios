@@ -140,6 +140,18 @@ public protocol AudioTagReading: Sendable {
         directoryEntries: [RemoteScanEntry],
         readRange: @Sendable (Int64, Int) async throws -> Data
     ) async throws -> ScannedAudioMetadata
+
+    /// Optional hook allowing implementations backed by `ArtworkCache` to cache same-folder cover art
+    /// for CUE sheet albums (including non-standard filenames such as `front_scan.jpg` when no
+    /// `cover.jpg` / `folder.jpg` exists).
+    func cacheCueAlbumArtwork(
+        albumTitle: String?,
+        albumArtist: String?,
+        parentDirectory: String,
+        directoryEntries: [RemoteScanEntry],
+        imagePath: String,
+        imageFileSize: Int64?
+    ) async -> String?
 }
 
 public extension AudioTagReading {
@@ -150,6 +162,17 @@ public extension AudioTagReading {
         readRange: @Sendable (Int64, Int) async throws -> Data
     ) async throws -> ScannedAudioMetadata {
         try await readTags(path: path, fileSize: fileSize, readRange: readRange)
+    }
+
+    func cacheCueAlbumArtwork(
+        albumTitle: String?,
+        albumArtist: String?,
+        parentDirectory: String,
+        directoryEntries: [RemoteScanEntry],
+        imagePath: String,
+        imageFileSize: Int64?
+    ) async -> String? {
+        nil
     }
 }
 
@@ -272,33 +295,51 @@ public actor IncrementalLibraryScanner {
         }
         let rootSet = Set(uniqueRoots)
 
-        // 1. Load existing tracks for this server indexed by normalized filePath.
+        // 1. Load existing tracks for this server indexed by composite (normalized filePath, cueTrackNumber).
+        struct TrackKey: Hashable, Sendable {
+            let path: String
+            let cueTrackNumber: Int
+        }
+
         let existingTracks: [Track] = try await database.dbWriter.read { db in
             try Track
                 .filter(Column("server_id") == profile.id.uuidString)
                 .fetchAll(db)
         }
-        var existingByPath: [String: Track] = [:]
-        existingByPath.reserveCapacity(existingTracks.count)
+        var existingByKey: [TrackKey: Track] = [:]
+        existingByKey.reserveCapacity(existingTracks.count)
         for track in existingTracks {
-            existingByPath[RemotePathUtilities.normalizePath(track.filePath)] = track
+            let key = TrackKey(
+                path: RemotePathUtilities.normalizePath(track.filePath),
+                cueTrackNumber: track.cueTrackNumber ?? 0
+            )
+            existingByKey[key] = track
         }
 
         // 2. Pipelined sliding-window directory discovery + tag fetching + incremental DB flushes.
-        enum WorkOutcome: Sendable {
-            case directory(path: String, entries: [RemoteScanEntry]?, error: Error?)
-            case track(TagFetchOutcome)
+        struct CueImageWork: Sendable {
+            let cueEntry: RemoteScanEntry
+            let cueSheet: CueSheet
+            let imageEntry: RemoteScanEntry
+            let cueTracks: [CueSheetTrack]
+            let directoryEntries: [RemoteScanEntry]
+            let existingByCueNumber: [Int: Track]
         }
 
-        struct PendingTrackItem: Sendable {
-            let entry: RemoteScanEntry
-            let existing: Track?
-            let directoryEntries: [RemoteScanEntry]
+        enum WorkOutcome: Sendable {
+            case directory(path: String, entries: [RemoteScanEntry]?, cueSheets: [(RemoteScanEntry, CueSheet)], error: Error?)
+            case track(TagFetchOutcome)
+            case cueImage([TagFetchOutcome])
+        }
+
+        enum PendingItem: Sendable {
+            case regular(entry: RemoteScanEntry, existing: Track?, directoryEntries: [RemoteScanEntry])
+            case cue(CueImageWork)
         }
 
         var pendingDirs: [String] = uniqueRoots
-        var pendingTracks: [PendingTrackItem] = []
-        var discoveredByPath: [String: RemoteScanEntry] = [:]
+        var pendingItems: [PendingItem] = []
+        var discoveredKeys: Set<TrackKey> = []
         var failedPaths: [String] = []
         var lastRootError: Error?
         var succeededRoots = 0
@@ -331,10 +372,10 @@ public actor IncrementalLibraryScanner {
                     let shouldPickDir: Bool
                     if pendingDirs.isEmpty {
                         shouldPickDir = false
-                    } else if pendingTracks.isEmpty {
+                    } else if pendingItems.isEmpty {
                         shouldPickDir = true
                     } else {
-                        shouldPickDir = (pendingTracks.count < concurrencyLimit) || (inFlight == 0)
+                        shouldPickDir = (pendingItems.count < concurrencyLimit) || (inFlight == 0)
                     }
 
                     if shouldPickDir {
@@ -343,24 +384,55 @@ public actor IncrementalLibraryScanner {
                         group.addTask {
                             do {
                                 let entries = try await source.listDirectory(path: dirPath)
-                                return .directory(path: dirPath, entries: entries, error: nil)
+                                let filtered = entries.filter {
+                                    !exclusionFilter.shouldExclude(name: $0.name)
+                                        && !exclusionFilter.shouldExclude(path: $0.path)
+                                }
+                                var parsedCues: [(RemoteScanEntry, CueSheet)] = []
+                                for entry in filtered where !entry.isDirectory && exclusionFilter.isCueSheetFile(name: entry.name) {
+                                    let maxCueBytes = 256 * 1024
+                                    let readLen = Int(min(Int64(maxCueBytes), max(1, entry.size ?? Int64(maxCueBytes))))
+                                    if let cueData = try? await source.readRange(path: entry.path, offset: 0, length: readLen) {
+                                        let fallbackTitle = (entry.name as NSString).deletingPathExtension
+                                        if let sheet = CueSheetParser.parse(data: cueData, fallbackAlbumTitle: fallbackTitle) {
+                                            parsedCues.append((entry, sheet))
+                                        }
+                                    }
+                                }
+                                return .directory(path: dirPath, entries: filtered, cueSheets: parsedCues, error: nil)
                             } catch {
-                                return .directory(path: dirPath, entries: nil, error: error)
+                                return .directory(path: dirPath, entries: nil, cueSheets: [], error: error)
                             }
                         }
-                    } else if !pendingTracks.isEmpty {
-                        let item = pendingTracks.removeFirst()
+                    } else if !pendingItems.isEmpty {
+                        let item = pendingItems.removeFirst()
                         inFlight += 1
                         group.addTask {
-                            let outcome = await Self.fetchSingleTrack(
-                                entry: item.entry,
-                                existing: item.existing,
-                                directoryEntries: item.directoryEntries,
-                                serverID: serverID,
-                                source: source,
-                                tagReader: tagReader
-                            )
-                            return .track(outcome)
+                            switch item {
+                            case .regular(let entry, let existing, let directoryEntries):
+                                let outcome = await Self.fetchSingleTrack(
+                                    entry: entry,
+                                    existing: existing,
+                                    directoryEntries: directoryEntries,
+                                    serverID: serverID,
+                                    source: source,
+                                    tagReader: tagReader
+                                )
+                                return .track(outcome)
+                            case .cue(let work):
+                                let outcomes = await Self.fetchCueImageTracks(
+                                    cueEntry: work.cueEntry,
+                                    cueSheet: work.cueSheet,
+                                    imageEntry: work.imageEntry,
+                                    cueTracks: work.cueTracks,
+                                    directoryEntries: work.directoryEntries,
+                                    existingByCueNumber: work.existingByCueNumber,
+                                    serverID: serverID,
+                                    source: source,
+                                    tagReader: tagReader
+                                )
+                                return .cueImage(outcomes)
+                            }
                         }
                     } else {
                         break
@@ -373,7 +445,7 @@ public actor IncrementalLibraryScanner {
             while let outcome = try await group.next() {
                 inFlight -= 1
                 switch outcome {
-                case .directory(let dirPath, let entries, let error):
+                case .directory(let dirPath, let entries, let cueSheets, let error):
                     if let error {
                         if rootSet.contains(dirPath) {
                             lastRootError = error
@@ -383,33 +455,92 @@ public actor IncrementalLibraryScanner {
                         if rootSet.contains(dirPath) {
                             succeededRoots += 1
                         }
-                        let filteredEntries = entries.filter {
-                            !exclusionFilter.shouldExclude(name: $0.name)
-                                && !exclusionFilter.shouldExclude(path: $0.path)
-                        }
-                        let sidecarEntries = filteredEntries.filter { entry in
+                        let sidecarEntries = entries.filter { entry in
                             guard !entry.isDirectory else { return false }
                             let lower = entry.name.lowercased()
                             return lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".png")
                         }
-                        for entry in filteredEntries {
+
+                        // Resolve CUE sheets first and suppress referenced whole-album image files
+                        // so only the split virtual tracks appear in the library.
+                        var suppressedImagePaths = Set<String>()
+                        for (cueEntry, cueSheet) in cueSheets {
+                            var tracksByImagePath: [String: (image: RemoteScanEntry, tracks: [CueSheetTrack])] = [:]
+                            for cueTrack in cueSheet.tracks {
+                                guard let resolvedImage = CueSheetParser.resolveImageEntry(
+                                    referencedFileName: cueTrack.referencedFileName,
+                                    in: entries,
+                                    allowedExtensions: exclusionFilter.allowedExtensions
+                                ) else {
+                                    continue
+                                }
+                                suppressedImagePaths.insert(resolvedImage.path)
+                                var bucket = tracksByImagePath[resolvedImage.path] ?? (image: resolvedImage, tracks: [])
+                                bucket.tracks.append(cueTrack)
+                                tracksByImagePath[resolvedImage.path] = bucket
+                            }
+
+                            for (imagePath, bucket) in tracksByImagePath {
+                                var existingByCueNumber: [Int: Track] = [:]
+                                var allUnchanged = true
+                                for cueTrack in bucket.tracks {
+                                    let key = TrackKey(path: imagePath, cueTrackNumber: cueTrack.trackNumber)
+                                    guard discoveredKeys.insert(key).inserted else { continue }
+                                    if let existing = existingByKey[key] {
+                                        existingByCueNumber[cueTrack.trackNumber] = existing
+                                        let syntheticRemote = RemoteScanEntry(
+                                            name: bucket.image.name,
+                                            path: imagePath,
+                                            isDirectory: false,
+                                            size: bucket.image.size,
+                                            modifiedAt: cueEntry.modifiedAt ?? bucket.image.modifiedAt,
+                                            etag: cueEntry.etag ?? bucket.image.etag
+                                        )
+                                        if !Self.isUnchanged(existing: existing, remote: syntheticRemote) {
+                                            allUnchanged = false
+                                        }
+                                    } else {
+                                        allUnchanged = false
+                                    }
+                                }
+
+                                if allUnchanged && existingByCueNumber.count == bucket.tracks.count {
+                                    skippedCount += bucket.tracks.count
+                                } else {
+                                    pendingItems.append(.cue(CueImageWork(
+                                        cueEntry: cueEntry,
+                                        cueSheet: cueSheet,
+                                        imageEntry: bucket.image,
+                                        cueTracks: bucket.tracks,
+                                        directoryEntries: sidecarEntries,
+                                        existingByCueNumber: existingByCueNumber
+                                    )))
+                                }
+                            }
+                        }
+
+                        for entry in entries {
                             if entry.isDirectory {
                                 pendingDirs.append(entry.path)
                             } else if exclusionFilter.isSupportedAudioFile(name: entry.name) {
-                                if discoveredByPath[entry.path] == nil {
-                                    discoveredByPath[entry.path] = entry
-                                    if let existing = existingByPath[entry.path] {
+                                // Hide any image file referenced by a parsed `.cue` sheet in this folder.
+                                guard !suppressedImagePaths.contains(entry.path) else {
+                                    continue
+                                }
+                                let key = TrackKey(path: entry.path, cueTrackNumber: 0)
+                                if discoveredKeys.insert(key).inserted {
+                                    if let existing = existingByKey[key] {
                                         if Self.isUnchanged(existing: existing, remote: entry) {
                                             skippedCount += 1
                                         } else {
-                                            pendingTracks.append(PendingTrackItem(
+                                            pendingItems.append(.regular(
                                                 entry: entry,
                                                 existing: existing,
                                                 directoryEntries: sidecarEntries
                                             ))
                                         }
                                     } else {
-                                        pendingTracks.append(PendingTrackItem(
+                                        pendingItems.append(.regular(
                                             entry: entry,
                                             existing: nil,
                                             directoryEntries: sidecarEntries
@@ -432,7 +563,24 @@ public actor IncrementalLibraryScanner {
                     case .failed(let path):
                         failedPaths.append(path)
                     }
-                    let knownTotal = pendingDirs.isEmpty ? (fetchedCount + pendingTracks.count) : nil
+                    let knownTotal = pendingDirs.isEmpty ? (fetchedCount + pendingItems.count) : nil
+                    onProgress?(fetchedCount, knownTotal)
+
+                case .cueImage(let outcomes):
+                    for fetchOutcome in outcomes {
+                        fetchedCount += 1
+                        switch fetchOutcome {
+                        case .added(let track):
+                            totalAdded += 1
+                            pendingAdded.append(track)
+                        case .updated(let track):
+                            totalUpdated += 1
+                            pendingUpdated.append(track)
+                        case .failed(let path):
+                            failedPaths.append(path)
+                        }
+                    }
+                    let knownTotal = pendingDirs.isEmpty ? (fetchedCount + pendingItems.count) : nil
                     onProgress?(fetchedCount, knownTotal)
                 }
 
@@ -470,10 +618,10 @@ public actor IncrementalLibraryScanner {
             persistedAnyChange = true
         }
 
-        // 4. Identify and remove deleted tracks (present in DB but absent from remote scan).
-        let deletedTracks = existingByPath.values.filter { existing in
-            let normalized = RemotePathUtilities.normalizePath(existing.filePath)
-            return discoveredByPath[normalized] == nil
+        // 4. Identify and remove deleted tracks (including previously standalone whole-image tracks
+        //    that are now superseded by CUE virtual tracks!).
+        let deletedTracks = existingByKey.compactMap { key, existing in
+            discoveredKeys.contains(key) ? nil : existing
         }
 
         if !deletedTracks.isEmpty {
@@ -1105,6 +1253,113 @@ public actor IncrementalLibraryScanner {
         }
 
         return outcomes
+    }
+
+    private static func fetchCueImageTracks(
+        cueEntry: RemoteScanEntry,
+        cueSheet: CueSheet,
+        imageEntry: RemoteScanEntry,
+        cueTracks: [CueSheetTrack],
+        directoryEntries: [RemoteScanEntry],
+        existingByCueNumber: [Int: Track],
+        serverID: UUID,
+        source: any RemoteScanSource,
+        tagReader: any AudioTagReading
+    ) async -> [TagFetchOutcome] {
+        // Read audio properties from the referenced image file header once for all virtual tracks.
+        let baseMeta = (try? await tagReader.readTags(
+            path: imageEntry.path,
+            fileSize: imageEntry.size,
+            directoryEntries: directoryEntries,
+            readRange: { offset, length in
+                try await source.readRange(path: imageEntry.path, offset: offset, length: length)
+            }
+        )) ?? ScannedAudioMetadata(audioFormat: (imageEntry.name as NSString).pathExtension.uppercased())
+
+        let parentDir = RemotePathUtilities.normalizePath((imageEntry.path as NSString).deletingLastPathComponent)
+        let folderName = (parentDir as NSString).lastPathComponent
+        let resolvedAlbum = normalizedNonEmpty(cueSheet.title)
+            ?? normalizedNonEmpty(baseMeta.album)
+            ?? (folderName.isEmpty || folderName == "/" ? "Single" : folderName)
+        let resolvedAlbumArtist = normalizedNonEmpty(cueSheet.performer)
+            ?? normalizedNonEmpty(baseMeta.albumArtist)
+            ?? normalizedNonEmpty(baseMeta.artist)
+            ?? "Unknown Artist"
+        let resolvedFormat = normalizedNonEmpty(baseMeta.audioFormat)?.uppercased()
+            ?? (imageEntry.name as NSString).pathExtension.uppercased()
+        let totalImageDuration = baseMeta.duration ?? 0
+
+        // Cache same-folder artwork for CUE albums (even if folder name includes "[FLAC]" or "Artist - ").
+        let cueArtworkHash = await tagReader.cacheCueAlbumArtwork(
+            albumTitle: resolvedAlbum,
+            albumArtist: resolvedAlbumArtist,
+            parentDirectory: parentDir,
+            directoryEntries: directoryEntries,
+            imagePath: imageEntry.path,
+            imageFileSize: imageEntry.size
+        )
+        let canonicalArtworkHash = ArtworkCache.albumHash(albumTitle: resolvedAlbum, albumArtist: resolvedAlbumArtist)
+        let effectiveArtworkHash = cueArtworkHash ?? baseMeta.artworkHash ?? canonicalArtworkHash
+
+        let effectiveETag = cueEntry.etag ?? imageEntry.etag
+        let effectiveModified = cueEntry.modifiedAt ?? imageEntry.modifiedAt
+
+        return cueTracks.map { cueTrack in
+            let existing = existingByCueNumber[cueTrack.trackNumber]
+            let resolvedArtist = normalizedNonEmpty(cueTrack.performer)
+                ?? normalizedNonEmpty(cueSheet.performer)
+                ?? normalizedNonEmpty(baseMeta.artist)
+                ?? "Unknown Artist"
+            let duration: TimeInterval
+            if let explicitDuration = cueTrack.duration, explicitDuration > 0 {
+                duration = explicitDuration
+            } else if totalImageDuration > cueTrack.startTime {
+                duration = totalImageDuration - cueTrack.startTime
+            } else {
+                duration = existing?.duration ?? 0
+            }
+
+            let track = Track(
+                id: existing?.id ?? UUID(),
+                serverID: serverID,
+                albumID: existing?.albumID,
+                artistID: existing?.artistID,
+                title: cueTrack.title,
+                artistName: resolvedArtist,
+                albumArtistName: resolvedAlbumArtist,
+                albumTitle: resolvedAlbum,
+                genre: normalizedNonEmpty(cueSheet.genre) ?? normalizedNonEmpty(baseMeta.genre),
+                trackNumber: cueTrack.trackNumber,
+                discNumber: baseMeta.discNumber ?? 1,
+                year: cueSheet.year ?? baseMeta.year,
+                duration: duration,
+                filePath: imageEntry.path,
+                fileSize: imageEntry.size ?? 0,
+                remoteETag: effectiveETag,
+                modifiedAt: effectiveModified,
+                audioFormat: resolvedFormat.isEmpty ? "UNKNOWN" : resolvedFormat,
+                bitrate: baseMeta.bitrate,
+                sampleRate: baseMeta.sampleRate,
+                bitDepth: baseMeta.bitDepth,
+                channels: baseMeta.channels,
+                replayGainTrackDB: baseMeta.replayGainTrackDB,
+                replayGainAlbumDB: baseMeta.replayGainAlbumDB,
+                artworkHash: effectiveArtworkHash,
+                hasEmbeddedLyrics: false,
+                sidecarLyricsPath: existing?.sidecarLyricsPath,
+                isFavorite: existing?.isFavorite ?? false,
+                playCount: existing?.playCount ?? 0,
+                lastPlayedAt: existing?.lastPlayedAt,
+                addedAt: existing?.addedAt ?? Date(),
+                cueSheetPath: cueEntry.path,
+                cueTrackNumber: cueTrack.trackNumber,
+                cueStartTime: cueTrack.startTime,
+                cueEndTime: cueTrack.endTime,
+                offlineCachedPath: existing?.offlineCachedPath,
+                isOfflineAvailable: existing?.isOfflineAvailable ?? false
+            )
+            return existing == nil ? .added(track) : .updated(track)
+        }
     }
 
     private static func fetchSingleTrack(

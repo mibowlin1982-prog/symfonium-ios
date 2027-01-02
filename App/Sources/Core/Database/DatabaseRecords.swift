@@ -192,6 +192,10 @@ extension Track: TableRecord, FetchableRecord, PersistableRecord {
             playCount: row["play_count"],
             lastPlayedAt: row["last_played_at"],
             addedAt: row["added_at"],
+            cueSheetPath: row["cue_sheet_path"],
+            cueTrackNumber: row["cue_track_number"],
+            cueStartTime: row["cue_start_time"],
+            cueEndTime: row["cue_end_time"],
             offlineCachedPath: row["offline_cached_path"],
             isOfflineAvailable: row["is_offline_available"]
         )
@@ -229,6 +233,10 @@ extension Track: TableRecord, FetchableRecord, PersistableRecord {
         container["play_count"] = playCount
         container["last_played_at"] = lastPlayedAt
         container["added_at"] = addedAt
+        container["cue_sheet_path"] = cueSheetPath
+        container["cue_track_number"] = cueTrackNumber
+        container["cue_start_time"] = cueStartTime
+        container["cue_end_time"] = cueEndTime
         container["offline_cached_path"] = offlineCachedPath
         container["is_offline_available"] = isOfflineAvailable
     }

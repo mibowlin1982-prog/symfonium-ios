@@ -1,6 +1,7 @@
 @preconcurrency import AudioToolbox
 @preconcurrency import AVFoundation
 import Core
+import CryptoKit
 import Foundation
 import Observation
 import os
@@ -197,6 +198,188 @@ final class SFBLocalTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
         }
         if reachedEOF && buffer.frameLength == 0 {
             buffer.frameLength = 0
+        }
+    }
+}
+
+/// Slices any underlying `PCMTrackDecoder` to a virtual CUE sheet track's `[startSeconds, endSeconds]` range,
+/// exposing relative `[0, duration]` timestamps and exact EOF for seamless gapless transitions between sub-tracks.
+final class CueRangeTrackDecoder: PCMTrackDecoder, @unchecked Sendable {
+    private let underlying: any PCMTrackDecoder
+    private let startSeconds: TimeInterval
+    private let maxFrames: AVAudioFramePosition?
+    private var framesEmitted: AVAudioFramePosition = 0
+    public let outputFormat: AVAudioFormat
+    public let sourceSampleRate: Double
+    public let durationSeconds: TimeInterval
+
+    init(
+        underlying: any PCMTrackDecoder,
+        startSeconds: TimeInterval,
+        endSeconds: TimeInterval?
+    ) throws {
+        self.underlying = underlying
+        self.outputFormat = underlying.outputFormat
+        self.sourceSampleRate = underlying.sourceSampleRate
+        let clampedStart = max(0, startSeconds)
+        self.startSeconds = clampedStart
+
+        if clampedStart > 0 && underlying.supportsSeeking {
+            try underlying.seek(toSeconds: clampedStart)
+        }
+
+        let resolvedEnd: TimeInterval?
+        if let endSeconds, endSeconds > clampedStart {
+            resolvedEnd = endSeconds
+        } else if underlying.durationSeconds > clampedStart {
+            resolvedEnd = underlying.durationSeconds
+        } else {
+            resolvedEnd = nil
+        }
+
+        if let resolvedEnd {
+            let span = max(0, resolvedEnd - clampedStart)
+            self.durationSeconds = span
+            if let endSeconds, endSeconds > clampedStart {
+                self.maxFrames = AVAudioFramePosition(ceil(span * outputFormat.sampleRate))
+            } else {
+                self.maxFrames = nil
+            }
+        } else {
+            self.durationSeconds = 0
+            self.maxFrames = nil
+        }
+    }
+
+    var supportsSeeking: Bool { underlying.supportsSeeking }
+
+    func seek(toSeconds seconds: TimeInterval) throws {
+        let clampedRelative = durationSeconds > 0
+            ? max(0, min(seconds, durationSeconds))
+            : max(0, seconds)
+        try underlying.seek(toSeconds: startSeconds + clampedRelative)
+        framesEmitted = AVAudioFramePosition(clampedRelative * outputFormat.sampleRate)
+    }
+
+    func decode(into buffer: AVAudioPCMBuffer) throws {
+        if let maxFrames {
+            let remaining = maxFrames - framesEmitted
+            if remaining <= 0 {
+                buffer.frameLength = 0
+                return
+            }
+            try underlying.decode(into: buffer)
+            if buffer.frameLength == 0 {
+                return
+            }
+            if AVAudioFramePosition(buffer.frameLength) > remaining {
+                buffer.frameLength = AVAudioFrameCount(remaining)
+            }
+            framesEmitted += AVAudioFramePosition(buffer.frameLength)
+        } else {
+            try underlying.decode(into: buffer)
+            framesEmitted += AVAudioFramePosition(buffer.frameLength)
+        }
+    }
+}
+
+/// Bounded local file cache used to stream Monkey's Audio (`.ape`) files so `SFBAudioEngine`
+/// (`AudioDecoder(url:)`) can decode and seek `.ape` + CUE albums natively on iOS.
+actor APELocalFileCache {
+    static let shared = APELocalFileCache()
+
+    private let cacheDirectory: URL
+    private let maxTotalBytes: Int64 = 1_500 * 1024 * 1024
+    private let fileManager = FileManager.default
+
+    init() {
+        let root = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        self.cacheDirectory = root.appendingPathComponent("APECache", isDirectory: true)
+        try? fileManager.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
+    }
+
+    func cachedOrDownload(
+        track: Track,
+        provider: any RemoteMediaProvider,
+        onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
+    ) async throws -> URL {
+        try? fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        let key = "\(track.serverID.uuidString)|\(track.filePath)"
+        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let finalURL = cacheDirectory.appendingPathComponent("\(hash).ape", isDirectory: false)
+
+        if fileManager.fileExists(atPath: finalURL.path) {
+            let attrs = try? fileManager.attributesOfItem(atPath: finalURL.path)
+            let existingSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            if existingSize > 0 && (track.fileSize <= 0 || existingSize == track.fileSize) {
+                try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: finalURL.path)
+                await onProgress?(1.0)
+                return finalURL
+            }
+        }
+
+        let partURL = cacheDirectory.appendingPathComponent("\(hash).ape.part", isDirectory: false)
+        try? fileManager.removeItem(at: partURL)
+        fileManager.createFile(atPath: partURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: partURL)
+        defer { try? handle.close() }
+
+        let totalExpected = track.fileSize > 0 ? track.fileSize : ((try? await provider.stat(path: track.filePath).size) ?? 0)
+        var written: Int64 = 0
+        var lastReported: Double = 0
+
+        let stream = try await provider.openReadStream(path: track.filePath, offset: 0)
+        do {
+            for try await chunk in stream {
+                try Task.checkCancellation()
+                guard !chunk.isEmpty else { continue }
+                try handle.write(contentsOf: chunk)
+                written += Int64(chunk.count)
+                if totalExpected > 0 {
+                    let progress = min(1.0, Double(written) / Double(totalExpected))
+                    if progress - lastReported >= 0.05 || progress >= 1.0 {
+                        lastReported = progress
+                        await onProgress?(progress)
+                    }
+                }
+            }
+            try handle.synchronize()
+        } catch {
+            try? fileManager.removeItem(at: partURL)
+            throw error
+        }
+
+        try? fileManager.removeItem(at: finalURL)
+        try fileManager.moveItem(at: partURL, to: finalURL)
+        pruneIfNeeded(keeping: finalURL)
+        await onProgress?(1.0)
+        return finalURL
+    }
+
+    private func pruneIfNeeded(keeping newestURL: URL) {
+        guard let urls = try? fileManager.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        var items: [(url: URL, size: Int64, date: Date)] = []
+        var totalSize: Int64 = 0
+        for url in urls where url.pathExtension.lowercased() == "ape" {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(values?.fileSize ?? 0)
+            let date = values?.contentModificationDate ?? .distantPast
+            items.append((url, size, date))
+            totalSize += size
+        }
+        guard totalSize > maxTotalBytes else { return }
+        for item in items.sorted(by: { $0.date < $1.date }) {
+            guard totalSize > maxTotalBytes else { break }
+            if item.url == newestURL { continue }
+            try? fileManager.removeItem(at: item.url)
+            totalSize -= item.size
         }
     }
 }
@@ -1018,7 +1201,7 @@ public final class AudioPlayerEngine {
             onCastSeek?(clampedTime)
             return
         }
-        guard let item = queue.currentItem, let inputSource = activeInputSource else { return }
+        guard let item = queue.currentItem, (activeInputSource != nil || activeDecoder != nil) else { return }
         seekOffsetSeconds = clampedTime
         trackStartPlayerSampleTime = 0
         elapsedTime = clampedTime
@@ -1031,10 +1214,12 @@ public final class AudioPlayerEngine {
             let decoder: any PCMTrackDecoder
             if let existing = activeDecoder {
                 decoder = existing
-            } else {
+            } else if let inputSource = activeInputSource {
                 try await inputSource.seek(toOffset: 0)
                 decoder = try await makeDecoder(for: item.track, inputSource: inputSource)
                 activeDecoder = decoder
+            } else {
+                return
             }
             if decoder.supportsSeeking {
                 try decoder.seek(toSeconds: clampedTime)
@@ -1044,7 +1229,11 @@ public final class AudioPlayerEngine {
             }
             let running = audioEngine.isRunning
             engineRunningBox.withLock { $0 = running }
-            startDecodeLoop(decoder: decoder, inputSource: inputSource, itemID: item.id)
+            if let inputSource = activeInputSource {
+                startDecodeLoop(decoder: decoder, inputSource: inputSource, itemID: item.id)
+            } else {
+                startLocalOnlyDecodeLoop(decoder: decoder, itemID: item.id)
+            }
             if playbackState == .playing {
                 playerNode.play()
             }
@@ -1404,6 +1593,80 @@ public final class AudioPlayerEngine {
             AppLogger.shared.step("AudioEngine", "Step 1: activating AVAudioSession")
             try sessionCoordinator.activate()
 
+            let extLower = (item.track.filePath as NSString).pathExtension.lowercased()
+            let fmtLower = item.track.audioFormat.lowercased()
+            let isAPE = (extLower == "ape" || fmtLower == "ape")
+
+            if isAPE {
+                AppLogger.shared.step("AudioEngine", "Step 2 (APE): checking offline/APE local cache")
+                var localAPEURL = await offlineCacheManager?.cachedFileURL(for: item.track)
+                if localAPEURL == nil {
+                    guard let provider = await providerResolver(item.track.serverID) else {
+                        if loadGeneration == myGeneration {
+                            playbackState = .error("無法連線到媒體伺服器，請檢查設定。")
+                        }
+                        return
+                    }
+                    localAPEURL = try await APELocalFileCache.shared.cachedOrDownload(
+                        track: item.track,
+                        provider: provider,
+                        onProgress: { [weak self] progress in
+                            guard let self, self.loadGeneration == myGeneration else { return }
+                            self.bufferProgress = progress
+                        }
+                    )
+                }
+                guard let apeURL = localAPEURL, loadGeneration == myGeneration else { return }
+                let canonical = self.canonicalFormat
+                let track = item.track
+                let decoder: any PCMTrackDecoder = try await withCheckedThrowingContinuation { continuation in
+                    openQueue.async {
+                        do {
+                            let base = try SFBLocalTrackDecoder(url: apeURL, canonicalFormat: canonical)
+                            let wrapped: any PCMTrackDecoder
+                            if track.isCueTrack {
+                                wrapped = try CueRangeTrackDecoder(
+                                    underlying: base,
+                                    startSeconds: track.effectiveCueStartTime,
+                                    endSeconds: track.effectiveCueEndTime
+                                )
+                            } else {
+                                wrapped = base
+                            }
+                            continuation.resume(returning: wrapped)
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                guard loadGeneration == myGeneration else { return }
+                if initialPosition > 0, decoder.supportsSeeking {
+                    try? decoder.seek(toSeconds: initialPosition)
+                }
+                activeInputSource = nil
+                activeDecoder = decoder
+                bufferProgress = 1.0
+                if decoder.durationSeconds > 0 {
+                    duration = decoder.durationSeconds
+                }
+                if !audioEngine.isRunning {
+                    try audioEngine.start()
+                }
+                let running = audioEngine.isRunning
+                engineRunningBox.withLock { $0 = running }
+                startLocalOnlyDecodeLoop(decoder: decoder, itemID: item.id)
+                if !isCastActive {
+                    playerNode.play()
+                    playbackState = .playing
+                    syncNowPlaying(rate: Double(playbackRate))
+                } else {
+                    playbackState = .casted
+                }
+                startProgressMonitor()
+                AppLogger.shared.step("AudioEngine", "Step 8 (APE): playback started successfully")
+                return
+            }
+
             let inputSource: BufferedRemoteInputSource
             if let prebuffered = gaplessScheduler.consumePreparedSource(for: item.id) {
                 inputSource = prebuffered
@@ -1515,7 +1778,17 @@ public final class AudioPlayerEngine {
             return try await withCheckedThrowingContinuation { continuation in
                 openQueue.async {
                     do {
-                        let decoder = try SFBLocalTrackDecoder(url: localURL, canonicalFormat: canonicalFormat)
+                        let base = try SFBLocalTrackDecoder(url: localURL, canonicalFormat: canonicalFormat)
+                        let decoder: any PCMTrackDecoder
+                        if track.isCueTrack {
+                            decoder = try CueRangeTrackDecoder(
+                                underlying: base,
+                                startSeconds: track.effectiveCueStartTime,
+                                endSeconds: track.effectiveCueEndTime
+                            )
+                        } else {
+                            decoder = base
+                        }
                         continuation.resume(returning: decoder)
                     } catch {
                         continuation.resume(throwing: error)
@@ -1527,18 +1800,94 @@ public final class AudioPlayerEngine {
             filePath: track.filePath,
             audioFormat: track.audioFormat
         )
-        AppLogger.shared.step("AudioEngine", "Opening RemoteStreamTrackDecoder on GCD queue (hint=\(hint))")
+        AppLogger.shared.step("AudioEngine", "Opening RemoteStreamTrackDecoder on GCD queue (hint=\(hint), cue=\(track.isCueTrack))")
         return try await withCheckedThrowingContinuation { continuation in
             openQueue.async {
                 do {
-                    let decoder = try RemoteStreamTrackDecoder(
+                    let base = try RemoteStreamTrackDecoder(
                         remoteSource: inputSource,
                         canonicalFormat: canonicalFormat,
                         fileTypeHint: hint
                     )
+                    let decoder: any PCMTrackDecoder
+                    if track.isCueTrack {
+                        decoder = try CueRangeTrackDecoder(
+                            underlying: base,
+                            startSeconds: track.effectiveCueStartTime,
+                            endSeconds: track.effectiveCueEndTime
+                        )
+                    } else {
+                        decoder = base
+                    }
                     continuation.resume(returning: decoder)
                 } catch {
                     continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Runs continuous PCM decoding for local-file-backed decoders (such as cached `.ape` + CUE tracks).
+    private func startLocalOnlyDecodeLoop(
+        decoder: any PCMTrackDecoder,
+        itemID: UUID
+    ) {
+        decodeCancelToken?.cancel()
+        let token = DecodeCancelToken()
+        decodeCancelToken = token
+
+        let format = decoder.outputFormat
+        let frameCapacity: AVAudioFrameCount = 8192
+        let playerNode = self.playerNode
+        let engineRunningBox = self.engineRunningBox
+
+        decodeQueue.async { [weak self] in
+            let gate = InFlightBufferGate(limit: 4)
+            var totalDecoded: AVAudioFramePosition = 0
+            var didEmitError: String?
+
+            while !token.isCancelled {
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity) else {
+                    didEmitError = "無法建立音訊緩衝區。"
+                    break
+                }
+                do {
+                    try decoder.decode(into: buffer)
+                } catch {
+                    didEmitError = error.localizedDescription
+                    AppLogger.shared.error("AudioEngine", "Local decode error: \(error.localizedDescription)")
+                    break
+                }
+                if buffer.frameLength == 0 {
+                    break
+                }
+                totalDecoded += AVAudioFramePosition(buffer.frameLength)
+                guard gate.waitForSlot(isCancelled: { token.isCancelled }) else { break }
+                guard !token.isCancelled, engineRunningBox.withLock({ $0 }) else {
+                    gate.releaseSlot()
+                    break
+                }
+                playerNode.scheduleBuffer(buffer) {
+                    gate.releaseSlot()
+                }
+            }
+
+            if !token.isCancelled {
+                gate.waitUntilDrained(timeoutSeconds: 3.0)
+                if let errMessage = didEmitError {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.queue.currentItem?.id == itemID else { return }
+                        self.playbackState = .error(errMessage)
+                    }
+                } else if totalDecoded == 0 {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.queue.currentItem?.id == itemID else { return }
+                        self.playbackState = .error("解碼器未輸出音訊資料 (0 frames)")
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        await self?.handleTrackDecodeCompleted(for: itemID)
+                    }
                 }
             }
         }
@@ -1765,6 +2114,10 @@ public final class AudioPlayerEngine {
 
     private func evaluateGaplessIfNeeded() {
         guard !isCastActive, playbackState == .playing else { return }
+        if let nextTrack = queue.peekNextItem(forAutoAdvance: true)?.track,
+           nextTrack.filePath.lowercased().hasSuffix(".ape") || nextTrack.audioFormat.lowercased() == "ape" {
+            return
+        }
         let canonical = self.canonicalFormat
         let openQueue = self.openQueue
         let cache = self.offlineCacheManager

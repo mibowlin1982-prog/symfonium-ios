@@ -644,22 +644,21 @@ public final class AppEnvironment {
             return size == .grid300 ? urls.gridURL : urls.nowPlayingURL
         }
 
-        // Priority 2: Folder sidecar artwork ONLY when the parent folder matches the album title
-        // (prevents an artist-level cover.jpg/folder.jpg from polluting unrelated albums in the same folder).
+        // Priority 2: Folder sidecar artwork.
+        // For CUE sheet albums, always allow same-folder cover images (including non-standard filenames
+        // such as `front_scan.jpg` or folders named `Artist - Album [FLAC+CUE]`).
+        // For regular tracks, require the parent folder name to match the album title to avoid bleed.
         let parentDir = RemotePathUtilities.normalizePath((track.filePath as NSString).deletingLastPathComponent)
-        if Self.folderMatchesAlbum(folderPath: parentDir, albumTitle: track.albumTitle) {
+        if track.isCueTrack || Self.folderMatchesAlbum(folderPath: parentDir, albumTitle: track.albumTitle) {
             let entries = (try? await provider.listDirectory(path: parentDir)) ?? []
-            let resolution = try? await artworkCache.resolveArtwork(
-                albumHash: hash,
-                albumTitle: track.albumTitle,
-                artistName: track.artistName,
-                embeddedArtData: nil,
-                directoryEntries: entries,
-                provider: provider
-            )
-            if case .cached(let gridURL, let nowPlayingURL, _) = resolution {
-                ArtworkRefreshCenter.shared.notifyCached(hash: hash)
-                return size == .grid300 ? gridURL : nowPlayingURL
+            if let sidecar = ArtworkCache.findSidecarArtwork(in: entries, allowAnyImageFallback: track.isCueTrack) {
+                let length = Int(min(Int64(8 * 1024 * 1024), max(1, sidecar.size ?? Int64(8 * 1024 * 1024))))
+                if let sidecarData = try? await provider.readRange(path: sidecar.path, offset: 0, length: length),
+                   !sidecarData.isEmpty,
+                   let urls = try? await artworkCache.storeArtwork(sidecarData, albumHash: hash) {
+                    ArtworkRefreshCenter.shared.notifyCached(hash: hash)
+                    return size == .grid300 ? urls.gridURL : urls.nowPlayingURL
+                }
             }
         }
         return nil
@@ -686,7 +685,8 @@ public final class AppEnvironment {
         }
 
         let tagReader = HeaderOnlyTagReader()
-        for track in sorted.prefix(6) {
+        var probedPaths = Set<String>()
+        for track in sorted.prefix(6) where probedPaths.insert(track.filePath).inserted {
             if let tags = try? await tagReader.readTags(
                 path: track.filePath,
                 fileSize: track.fileSize > 0 ? track.fileSize : nil,
@@ -717,12 +717,13 @@ public final class AppEnvironment {
             }
         }
 
-        // Fallback to sidecar only if folder matches album title.
+        // Fallback to sidecar (always enabled for CUE albums; folder-matched for regular albums).
         if let firstTrack = sorted.first {
             let parentDir = RemotePathUtilities.normalizePath((firstTrack.filePath as NSString).deletingLastPathComponent)
-            if Self.folderMatchesAlbum(folderPath: parentDir, albumTitle: album.title) {
+            let isCueAlbum = sorted.contains(where: \.isCueTrack)
+            if isCueAlbum || Self.folderMatchesAlbum(folderPath: parentDir, albumTitle: album.title) {
                 let entries = (try? await provider.listDirectory(path: parentDir)) ?? []
-                if let sidecar = ArtworkCache.findSidecarArtwork(in: entries) {
+                if let sidecar = ArtworkCache.findSidecarArtwork(in: entries, allowAnyImageFallback: isCueAlbum) {
                     let length = Int(min(Int64(8 * 1024 * 1024), max(1, sidecar.size ?? Int64(8 * 1024 * 1024))))
                     if let data = try? await provider.readRange(path: sidecar.path, offset: 0, length: length),
                        (try? await artworkCache.storeArtwork(data, albumHash: hash)) != nil {
@@ -1151,5 +1152,71 @@ private struct HeaderOnlyTagReaderAdapter: AudioTagReading {
             artworkHash: artHash,
             hasEmbeddedLyrics: tags.embeddedLyrics?.isEmpty == false
         )
+    }
+
+    func cacheCueAlbumArtwork(
+        albumTitle: String?,
+        albumArtist: String?,
+        parentDirectory: String,
+        directoryEntries: [RemoteScanEntry],
+        imagePath: String,
+        imageFileSize: Int64?
+    ) async -> String? {
+        let artHash = ArtworkCache.albumHash(albumTitle: albumTitle, albumArtist: albumArtist)
+        guard let artworkCache else { return artHash }
+
+        if await artworkCache.cachedArtworkURL(albumHash: artHash, size: .grid300) != nil {
+            return artHash
+        }
+
+        // Priority 1: Embedded cover inside the referenced image file (e.g. FLAC PICTURE).
+        var artworkData: Data?
+        var sourceLabel = "cue-embedded"
+        if let tags = try? await reader.readTags(path: imagePath, fileSize: imageFileSize, provider: provider) {
+            if let data = tags.coverArtData, !data.isEmpty, ArtworkCache.isCompleteImageData(data) {
+                artworkData = data
+            } else if let range = tags.coverArtRange {
+                let length = Int(min(Int64(8 * 1024 * 1024), max(0, range.upperBound - range.lowerBound)))
+                if length > 0,
+                   let fetched = try? await provider.readRange(
+                       path: imagePath,
+                       offset: range.lowerBound,
+                       length: length
+                   ),
+                   ArtworkCache.isCompleteImageData(fetched) {
+                    artworkData = fetched
+                }
+            }
+        }
+
+        // Priority 2: Same-folder sidecar artwork (including any non-standard JPG/PNG fallback).
+        if (artworkData == nil || artworkData?.isEmpty == true), !directoryEntries.isEmpty {
+            let fileEntries = directoryEntries.map {
+                RemoteFileEntry(
+                    name: $0.name,
+                    path: $0.path,
+                    isDirectory: $0.isDirectory,
+                    size: $0.size,
+                    modifiedAt: $0.modifiedAt,
+                    etag: $0.etag
+                )
+            }
+            if let sidecar = ArtworkCache.findSidecarArtwork(in: fileEntries, allowAnyImageFallback: true) {
+                let maxBytes = 8 * 1024 * 1024
+                let length = Int(min(Int64(maxBytes), max(1, sidecar.size ?? Int64(maxBytes))))
+                artworkData = try? await provider.readRange(path: sidecar.path, offset: 0, length: length)
+                sourceLabel = "cue-sidecar"
+            }
+        }
+
+        if let artworkData, !artworkData.isEmpty,
+           (try? await artworkCache.storeArtwork(artworkData, albumHash: artHash)) != nil {
+            onArtworkCached?(artHash)
+            AppLogger.shared.info(
+                "Artwork",
+                "Cached CUE album cover (album='\(albumTitle ?? "?")', src=\(sourceLabel), bytes=\(artworkData.count))"
+            )
+        }
+        return artHash
     }
 }

@@ -122,6 +122,18 @@ public struct HeaderOnlyTagReader: Sendable {
             return metadata
         }
 
+        if Self.looksLikeWAV(headerData) || ext == "wav" || ext == "wave" {
+            var metadata = Self.parseWAV(headerData: headerData, fileSize: resolvedSize)
+            if metadata.codec == "UNKNOWN" { metadata.codec = "WAV" }
+            return metadata
+        }
+
+        if headerData.starts(with: [0x4D, 0x41, 0x43, 0x20]) || ext == "ape" { // "MAC "
+            var metadata = Self.parseAPE(headerData: headerData, fileSize: resolvedSize)
+            if metadata.codec == "UNKNOWN" { metadata.codec = "APE" }
+            return metadata
+        }
+
         if Self.looksLikeMP4(headerData) || ext == "m4a" || ext == "mp4" || ext == "alac" || ext == "aac" {
             // If `moov` starts in header but exceeds initial 128 KB (common when `covr` art is embedded),
             // fetch the full `moov` atom (up to 4 MB) so tags AND cover art are never truncated.
@@ -208,6 +220,138 @@ public struct HeaderOnlyTagReader: Sendable {
             metadata.codec = ext.uppercased()
         }
         return metadata
+    }
+
+    // MARK: - WAV Parser
+
+    private static func looksLikeWAV(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        return data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46 // "RIFF"
+            && data[8] == 0x57 && data[9] == 0x41 && data[10] == 0x56 && data[11] == 0x45 // "WAVE"
+    }
+
+    /// Parses RIFF/WAVE `fmt ` and `data` chunk headers for sample rate, bit depth, channels, and duration.
+    public static func parseWAV(headerData: Data, fileSize: Int64? = nil) -> AudioTagMetadata {
+        var meta = AudioTagMetadata(codec: "WAV")
+        guard looksLikeWAV(headerData) else { return meta }
+
+        var offset = 12
+        var byteRate: UInt32 = 0
+        var dataSize: Int64?
+
+        while offset + 8 <= headerData.count {
+            let chunkID = String(bytes: headerData[offset..<(offset + 4)], encoding: .ascii) ?? ""
+            let chunkSize = Int64(readUInt32LE(headerData, at: offset + 4))
+            let payloadStart = offset + 8
+
+            if chunkID == "fmt ", payloadStart + 16 <= headerData.count {
+                let channels = Int(readUInt16LE(headerData, at: payloadStart + 2))
+                let sampleRate = Int(readUInt32LE(headerData, at: payloadStart + 4))
+                byteRate = readUInt32LE(headerData, at: payloadStart + 8)
+                let bitDepth = Int(readUInt16LE(headerData, at: payloadStart + 14))
+                if channels > 0 { meta.channels = channels }
+                if sampleRate > 0 { meta.sampleRate = sampleRate }
+                if bitDepth > 0 { meta.bitDepth = bitDepth }
+            } else if chunkID == "data" {
+                if chunkSize > 0 {
+                    dataSize = chunkSize
+                }
+                break
+            }
+
+            let paddedSize = chunkSize + (chunkSize % 2)
+            guard paddedSize >= 0, Int64(payloadStart) + paddedSize <= Int64(Int.max) else { break }
+            offset = payloadStart + Int(paddedSize)
+        }
+
+        if byteRate > 0 {
+            meta.bitrate = Int((Double(byteRate) * 8.0) / 1000.0)
+            let effectiveBytes = dataSize ?? fileSize.map { max(0, $0 - 44) }
+            if let effectiveBytes, effectiveBytes > 0 {
+                meta.duration = Double(effectiveBytes) / Double(byteRate)
+            }
+        }
+        return meta
+    }
+
+    // MARK: - Monkey's Audio (APE) Parser
+
+    /// Parses Monkey's Audio (`"MAC "`) container headers (both v3.98+ descriptor/header and legacy pre-3.98).
+    public static func parseAPE(headerData: Data, fileSize: Int64? = nil) -> AudioTagMetadata {
+        var meta = AudioTagMetadata(codec: "APE")
+        guard headerData.count >= 32,
+              headerData[0] == 0x4D, headerData[1] == 0x41, headerData[2] == 0x43, headerData[3] == 0x20 else {
+            return meta
+        }
+
+        let version = Int(readUInt16LE(headerData, at: 4))
+        var totalFrames: UInt32 = 0
+        var blocksPerFrame: UInt32 = 0
+        var finalFrameBlocks: UInt32 = 0
+
+        if version >= 3980 {
+            // APE_DESCRIPTOR (52 bytes) followed by APE_HEADER (24 bytes)
+            guard headerData.count >= 52 else { return meta }
+            let descriptorBytes = Int(readUInt32LE(headerData, at: 8))
+            let headerStart = max(52, descriptorBytes)
+            guard headerStart + 24 <= headerData.count else { return meta }
+
+            blocksPerFrame = readUInt32LE(headerData, at: headerStart + 4)
+            finalFrameBlocks = readUInt32LE(headerData, at: headerStart + 8)
+            totalFrames = readUInt32LE(headerData, at: headerStart + 12)
+            let bitDepth = Int(readUInt16LE(headerData, at: headerStart + 16))
+            let channels = Int(readUInt16LE(headerData, at: headerStart + 18))
+            let sampleRate = Int(readUInt32LE(headerData, at: headerStart + 20))
+
+            if bitDepth > 0 { meta.bitDepth = bitDepth }
+            if channels > 0 { meta.channels = channels }
+            if sampleRate > 0 { meta.sampleRate = sampleRate }
+        } else {
+            // Legacy APE header (< 3.98)
+            let channels = Int(readUInt16LE(headerData, at: 10))
+            let sampleRate = Int(readUInt32LE(headerData, at: 12))
+            totalFrames = readUInt32LE(headerData, at: 24)
+            finalFrameBlocks = readUInt32LE(headerData, at: 28)
+            let compLevel = Int(readUInt16LE(headerData, at: 6))
+            let flags = Int(readUInt16LE(headerData, at: 8))
+            blocksPerFrame = (version >= 3950 || (version >= 3900 && compLevel >= 4000)) ? 294_912 : 73_728
+            if (flags & 0x0001) != 0 {
+                meta.bitDepth = 8
+            } else if (flags & 0x0008) != 0 {
+                meta.bitDepth = 24
+            } else {
+                meta.bitDepth = 16
+            }
+            if channels > 0 { meta.channels = channels }
+            if sampleRate > 0 { meta.sampleRate = sampleRate }
+        }
+
+        if let sampleRate = meta.sampleRate, sampleRate > 0, totalFrames > 0 {
+            let totalBlocks = UInt64(totalFrames - 1) * UInt64(blocksPerFrame) + UInt64(finalFrameBlocks)
+            let duration = Double(totalBlocks) / Double(sampleRate)
+            if duration > 0 {
+                meta.duration = duration
+                if let fileSize, fileSize > 0 {
+                    meta.bitrate = Int((Double(fileSize) * 8.0 / duration) / 1000.0)
+                }
+            }
+        }
+        return meta
+    }
+
+    private static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {
+        guard offset + 2 <= data.count else { return 0 }
+        let base = data.startIndex + offset
+        return UInt16(data[base]) | (UInt16(data[base + 1]) << 8)
+    }
+
+    private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
+        guard offset + 4 <= data.count else { return 0 }
+        let base = data.startIndex + offset
+        return UInt32(data[base])
+            | (UInt32(data[base + 1]) << 8)
+            | (UInt32(data[base + 2]) << 16)
+            | (UInt32(data[base + 3]) << 24)
     }
 
     // MARK: - FLAC Parser

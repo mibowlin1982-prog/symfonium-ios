@@ -96,6 +96,21 @@ public final class AppDatabase: Sendable {
                 """)
         }
 
+        // Support CUE sheet virtual tracks referencing a shared image file (FLAC/WAV/APE).
+        migrator.registerMigration("v4_cue_sheet_support") { db in
+            try db.alter(table: "tracks") { t in
+                t.add(column: "cue_sheet_path", .text)
+                t.add(column: "cue_track_number", .integer)
+                t.add(column: "cue_start_time", .double)
+                t.add(column: "cue_end_time", .double)
+            }
+            try db.execute(sql: "DROP INDEX IF EXISTS idx_tracks_server_path")
+            try db.execute(sql: """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_server_path_cue
+                ON tracks (server_id, file_path, COALESCE(cue_track_number, 0))
+                """)
+        }
+
         return migrator
     }
 
