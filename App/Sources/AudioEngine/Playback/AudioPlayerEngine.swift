@@ -790,6 +790,7 @@ public final class AudioPlayerEngine {
     public var onCastSeek: (@MainActor (_ position: TimeInterval) -> Void)?
     public var onCastNext: (@MainActor () -> Void)?
     public var onCastPrevious: (@MainActor () -> Void)?
+    public var onCastPlaybackModeChanged: (@MainActor (_ repeatMode: RepeatMode, _ isShuffled: Bool) -> Void)?
 
     private let audioEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
@@ -1172,6 +1173,10 @@ public final class AudioPlayerEngine {
             if shouldResume {
                 self?.resume()
             }
+        }
+        queue.onPlaybackModeChanged = { [weak self] repeatMode, isShuffled in
+            guard let self, self.isCastActive else { return }
+            self.onCastPlaybackModeChanged?(repeatMode, isShuffled)
         }
 
         engineConfigObserver = NotificationCenter.default.addObserver(

@@ -449,6 +449,37 @@ final class PlaybackAndDSPTests: XCTestCase {
         XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: true, playbackRate: 1.0), .playing)
         XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: true, playbackRate: 1.5), .playing)
     }
+
+    func testPlaybackQueueModeChangedCallback() {
+        let queue = PlaybackQueue()
+        let track1 = Track(serverID: UUID(), title: "T1", artistName: "A1", filePath: "/1.m4a", fileSize: 100, audioFormat: "AAC")
+        let track2 = Track(serverID: UUID(), title: "T2", artistName: "A1", filePath: "/2.m4a", fileSize: 100, audioFormat: "AAC")
+        queue.setQueue([track1, track2], startIndex: 0)
+
+        var events: [(RepeatMode, Bool)] = []
+        queue.onPlaybackModeChanged = { repeatMode, isShuffled in
+            events.append((repeatMode, isShuffled))
+        }
+
+        // Redundant no-op does not emit.
+        queue.setRepeatMode(.off)
+        XCTAssertTrue(events.isEmpty)
+
+        XCTAssertEqual(queue.cycleRepeatMode(), .all)
+        XCTAssertEqual(queue.cycleRepeatMode(), .one)
+        XCTAssertTrue(queue.toggleShuffle())
+        XCTAssertEqual(queue.cycleRepeatMode(), .off)
+
+        XCTAssertEqual(events.count, 4)
+        XCTAssertEqual(events[0].0, .all)
+        XCTAssertEqual(events[0].1, false)
+        XCTAssertEqual(events[1].0, .one)
+        XCTAssertEqual(events[1].1, false)
+        XCTAssertEqual(events[2].0, .one)
+        XCTAssertEqual(events[2].1, true)
+        XCTAssertEqual(events[3].0, .off)
+        XCTAssertEqual(events[3].1, true)
+    }
 }
 
 private final class NoopRemoteProvider: RemoteMediaProvider, @unchecked Sendable {

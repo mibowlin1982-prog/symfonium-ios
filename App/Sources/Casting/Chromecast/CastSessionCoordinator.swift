@@ -59,6 +59,9 @@ public final class CastSessionCoordinator {
     private var cachedArtworkImage: UIImage?
     private var lastNowPlayingSignature: NowPlayingSignature?
     private var lastNowPlayingPushDate: Date?
+    private var lastRepeatModeSyncAt: Date = .distantPast
+    private var repeatModeRetryCount: Int = 0
+    private var lastQueueLoadAt: Date = .distantPast
 
     private struct NowPlayingSignature: Equatable {
         let trackID: UUID?
@@ -131,6 +134,9 @@ public final class CastSessionCoordinator {
         }
         engine.onCastPrevious = { [weak self] in
             self?.skipToPrevious()
+        }
+        engine.onCastPlaybackModeChanged = { [weak self] repeatMode, isShuffled in
+            self?.syncRepeatModeToCast(repeatMode: repeatMode, isShuffled: isShuffled, reason: "modeChanged")
         }
     }
 
@@ -333,16 +339,54 @@ public final class CastSessionCoordinator {
         let options = GCKMediaQueueLoadOptions()
         options.startIndex = startIndex
         options.playPosition = resolvedStartPosition
-        options.repeatMode = CastQueueSync.castRepeatMode(
+        let castRepeat = CastQueueSync.castRepeatMode(
             repeatMode: audioEngine.queue.repeatMode,
             isShuffled: audioEngine.queue.isShuffled
         )
+        options.repeatMode = castRepeat
+
+        lastRepeatModeSyncAt = Date()
+        lastQueueLoadAt = Date()
+        repeatModeRetryCount = 0
 
         AppLogger.shared.info(
             "Cast",
-            "Loading \(items.count) items onto Cast '\(connectedDeviceName ?? "Chromecast")' (startIndex=\(startIndex), startPos=\(String(format: "%.1f", resolvedStartPosition))s, reason=\(reason))"
+            "Loading \(items.count) items onto Cast '\(connectedDeviceName ?? "Chromecast")' (startIndex=\(startIndex), startPos=\(String(format: "%.1f", resolvedStartPosition))s, repeatMode=\(Self.repeatModeLabel(castRepeat)), reason=\(reason))"
         )
         remoteClient.queueLoad(items, with: options)
+    }
+
+    /// Pushes live Repeat/Shuffle changes to the active Google Cast queue via `queueSetRepeatMode`.
+    public func syncRepeatModeToCast(
+        repeatMode: RepeatMode,
+        isShuffled: Bool,
+        reason: String = "modeChanged"
+    ) {
+        guard isConnected,
+              let remoteClient = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient else {
+            return
+        }
+        let castRepeat = CastQueueSync.castRepeatMode(repeatMode: repeatMode, isShuffled: isShuffled)
+        lastRepeatModeSyncAt = Date()
+        if reason != "receiverMismatchRetry" {
+            repeatModeRetryCount = 0
+        }
+        _ = remoteClient.queueSetRepeatMode(castRepeat)
+        AppLogger.shared.info(
+            "Cast",
+            "Synced repeat mode to Cast '\(connectedDeviceName ?? "Chromecast")' (repeat=\(repeatMode.rawValue), shuffle=\(isShuffled), castMode=\(Self.repeatModeLabel(castRepeat)), reason=\(reason))"
+        )
+    }
+
+    private nonisolated static func repeatModeLabel(_ mode: GCKMediaRepeatMode) -> String {
+        switch mode {
+        case .off: return "off"
+        case .single: return "single"
+        case .all: return "all"
+        case .allAndShuffle: return "allAndShuffle"
+        case .unchanged: return "unchanged"
+        @unknown default: return "unknown(\(mode.rawValue))"
+        }
     }
 
     // MARK: - SDK Observer Wiring
@@ -579,6 +623,7 @@ public final class CastSessionCoordinator {
         isProxyRunning = false
         connectedDeviceName = nil
         playerState = .idle
+        repeatModeRetryCount = 0
         if let error {
             lastError = error.localizedDescription
         }
@@ -636,7 +681,45 @@ public final class CastSessionCoordinator {
             duration: currentDuration,
             isPlaying: isPlaying
         )
+        reconcileReceiverRepeatModeIfNeeded(mediaStatus)
         syncNowPlayingInfo(force: true)
+    }
+
+    /// Guards against Google Cast Default Media Receiver dropping `repeatMode` during `QUEUE_LOAD`
+    /// or queue transitions by re-issuing `queueSetRepeatMode` when `mediaStatus.queueRepeatMode` disagrees.
+    private func reconcileReceiverRepeatModeIfNeeded(_ mediaStatus: GCKMediaStatus) {
+        guard isConnected,
+              let audioEngine,
+              mediaStatus.playerState == .playing
+                || mediaStatus.playerState == .paused
+                || mediaStatus.playerState == .buffering else {
+            return
+        }
+        let desired = CastQueueSync.castRepeatMode(
+            repeatMode: audioEngine.queue.repeatMode,
+            isShuffled: audioEngine.queue.isShuffled
+        )
+        let actual = mediaStatus.queueRepeatMode
+        if actual == desired {
+            repeatModeRetryCount = 0
+            return
+        }
+        let now = Date()
+        guard repeatModeRetryCount < 2,
+              now.timeIntervalSince(lastQueueLoadAt) >= 1.5,
+              now.timeIntervalSince(lastRepeatModeSyncAt) >= 3.0 else {
+            return
+        }
+        repeatModeRetryCount += 1
+        AppLogger.shared.warning(
+            "Cast",
+            "Receiver repeatMode mismatch (actual=\(Self.repeatModeLabel(actual)), desired=\(Self.repeatModeLabel(desired)), attempt=\(repeatModeRetryCount)) — re-syncing"
+        )
+        syncRepeatModeToCast(
+            repeatMode: audioEngine.queue.repeatMode,
+            isShuffled: audioEngine.queue.isShuffled,
+            reason: "receiverMismatchRetry"
+        )
     }
 
     private func attachRemoteMediaClientObserver(_ client: GCKRemoteMediaClient?) {

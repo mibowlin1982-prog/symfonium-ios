@@ -41,6 +41,9 @@ public final class PlaybackQueue {
 
     public let gaplessPreselectThreshold: TimeInterval
 
+    /// Called whenever `repeatMode` or `isShuffled` changes so active Cast sessions stay in sync.
+    public var onPlaybackModeChanged: (@MainActor (_ repeatMode: RepeatMode, _ isShuffled: Bool) -> Void)?
+
     public init(gaplessPreselectThreshold: TimeInterval = PlaybackQueue.defaultGaplessPreselectThreshold) {
         self.gaplessPreselectThreshold = max(1.0, gaplessPreselectThreshold)
     }
@@ -200,8 +203,10 @@ public final class PlaybackQueue {
     // MARK: - Shuffle & Repeat
 
     public func setRepeatMode(_ mode: RepeatMode) {
+        guard mode != repeatMode else { return }
         repeatMode = mode
         preselectedNextItem = nil
+        onPlaybackModeChanged?(repeatMode, isShuffled)
     }
 
     @discardableResult
@@ -240,6 +245,7 @@ public final class PlaybackQueue {
                 currentIndex = items.firstIndex(where: { $0.id == currentID })
             }
         }
+        onPlaybackModeChanged?(repeatMode, isShuffled)
     }
 
     @discardableResult
