@@ -293,10 +293,11 @@ actor APELocalFileCache {
     private let fileManager = FileManager.default
 
     init() {
-        let root = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let fm = FileManager.default
+        let root = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
         self.cacheDirectory = root.appendingPathComponent("APECache", isDirectory: true)
-        try? fileManager.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
     }
 
     func cachedOrDownload(
