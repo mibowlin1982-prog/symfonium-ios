@@ -51,7 +51,6 @@ public struct HomeDashboardView: View {
     @State private var mostPlayedAlbums: [AlbumSummary] = []
 
     @State private var isLoading = false
-    @State private var showRadioAlert = false
     @State private var showFilterSheet = false
     @State private var onlyFavoritesFilter = false
     @State private var actionNotice: String?
@@ -186,11 +185,6 @@ public struct HomeDashboardView: View {
         }
         .task(id: env.libraryVersion) {
             await loadData(forceRandomRefresh: rediscoverAlbums.isEmpty)
-        }
-        .alert("網路電台", isPresented: $showRadioAlert) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text("網路電台串流功能將於後續版本推出。")
         }
         .confirmationDialog("首頁篩選", isPresented: $showFilterSheet, titleVisibility: .visible) {
             Button(onlyFavoritesFilter ? "顯示所有項目" : "僅顯示含最愛的專輯") {
@@ -443,8 +437,15 @@ public struct HomeDashboardView: View {
                     await env.play(tracks: tracks, startIndex: 0)
                 }
             }
-            quickActionButton(title: "網路電台", systemImage: "radio") {
-                showRadioAlert = true
+            quickActionButton(title: "歌手混音", systemImage: "music.mic") {
+                Task {
+                    let tracks = await fetchArtistMix()
+                    guard !tracks.isEmpty else {
+                        showNotice("尚無可播放的歌曲")
+                        return
+                    }
+                    await env.play(tracks: tracks, startIndex: 0)
+                }
             }
             quickActionButton(title: "佇列", systemImage: "list.bullet.indent") {
                 onOpenQueueTab?()
@@ -713,6 +714,24 @@ public struct HomeDashboardView: View {
             }
             await env.play(tracks: tracks, startIndex: 0)
         }
+    }
+
+    private func fetchArtistMix() async -> [Track] {
+        let allArtists = await env.artists()
+        let knownArtists = allArtists.filter {
+            $0.trackCount > 0 && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "unknown artist"
+        }
+        let multiTrackArtists = knownArtists.filter { $0.trackCount >= 2 }
+        let pool = !multiTrackArtists.isEmpty ? multiTrackArtists : (!knownArtists.isEmpty ? knownArtists : allArtists.filter { $0.trackCount > 0 })
+        guard let picked = pool.randomElement() else {
+            return await env.randomTracks(limit: 40)
+        }
+        let artistTracks = await env.tracks(forArtist: picked.id).shuffled()
+        guard !artistTracks.isEmpty else {
+            return await env.randomTracks(limit: 40)
+        }
+        showNotice("歌手混音：\(picked.name)（\(artistTracks.count) 首）")
+        return artistTracks
     }
 
     private func fetchEraMix() async -> [Track] {

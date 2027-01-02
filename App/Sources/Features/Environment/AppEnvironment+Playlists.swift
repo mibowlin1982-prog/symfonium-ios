@@ -1,5 +1,19 @@
 import Core
 import Foundation
+import GRDB
+
+/// Outcome returned after importing a `.json` or `.m3u8` playlist file into the local library.
+public struct PlaylistImportResult: Sendable, Equatable {
+    public let playlist: Playlist
+    public let matchedCount: Int
+    public let missingCount: Int
+
+    public init(playlist: Playlist, matchedCount: Int, missingCount: Int) {
+        self.playlist = playlist
+        self.matchedCount = matchedCount
+        self.missingCount = missingCount
+    }
+}
 
 // MARK: - AppEnvironment Playlist Helpers
 
@@ -113,5 +127,88 @@ extension AppEnvironment {
     public func removeTrack(trackID: UUID, fromPlaylist playlistID: UUID) async throws {
         try await database.removeTrack(trackID: trackID, fromPlaylist: playlistID)
         bumpLibraryVersion()
+    }
+
+    /// Imports an exported `.json` or `.m3u8` playlist file by matching tracks against the local library
+    /// using normalized file path first, then case-insensitive `title + artist` fallback.
+    public func importPlaylist(from url: URL) async throws -> PlaylistImportResult {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let data = try Data(contentsOf: url)
+        let fallbackName = url.deletingPathExtension().lastPathComponent
+        let document = try PlaylistExporter.parse(
+            data: data,
+            fileExtension: url.pathExtension,
+            fallbackName: fallbackName.isEmpty ? "匯入的播放清單" : fallbackName
+        )
+
+        let libraryTracks: [Track] = try await database.dbWriter.read { db in
+            try Track.fetchAll(db)
+        }
+
+        var byPath: [String: UUID] = [:]
+        var byTitleArtist: [String: UUID] = [:]
+        byPath.reserveCapacity(libraryTracks.count)
+        byTitleArtist.reserveCapacity(libraryTracks.count)
+
+        for track in libraryTracks {
+            let normPath = track.filePath.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normPath.isEmpty, byPath[normPath] == nil {
+                byPath[normPath] = track.id
+            }
+            let titleKey = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let artistKey = track.artistName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !titleKey.isEmpty {
+                let composite = "\(titleKey)\u{0}\(artistKey)"
+                if byTitleArtist[composite] == nil {
+                    byTitleArtist[composite] = track.id
+                }
+            }
+        }
+
+        var matchedIDs: [UUID] = []
+        var seenIDs = Set<UUID>()
+        var missingCount = 0
+
+        for entry in document.tracks {
+            let normPath = entry.relativePath.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var resolvedID: UUID? = !normPath.isEmpty ? byPath[normPath] : nil
+
+            if resolvedID == nil {
+                let titleKey = entry.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let artistKey = entry.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !titleKey.isEmpty {
+                    resolvedID = byTitleArtist["\(titleKey)\u{0}\(artistKey)"]
+                }
+            }
+
+            if let resolvedID {
+                if seenIDs.insert(resolvedID).inserted {
+                    matchedIDs.append(resolvedID)
+                }
+            } else {
+                missingCount += 1
+            }
+        }
+
+        let created = try await createPlaylist(
+            name: document.name,
+            description: document.description,
+            trackIDs: matchedIDs
+        )
+        AppLogger.shared.info(
+            "Playlists",
+            "Imported playlist '\(created.name)' from \(url.lastPathComponent) (matched=\(matchedIDs.count), missing=\(missingCount))"
+        )
+        return PlaylistImportResult(
+            playlist: created,
+            matchedCount: matchedIDs.count,
+            missingCount: missingCount
+        )
     }
 }

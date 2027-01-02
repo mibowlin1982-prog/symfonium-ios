@@ -3,6 +3,7 @@ import Core
 import Indexer
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private struct ManagedPlaylistShareItem: Identifiable {
     let id = UUID()
@@ -43,6 +44,10 @@ public struct PlaylistsTabView: View {
     @State private var shareItem: ManagedPlaylistShareItem?
     @State private var isPresentingSearch = false
     @State private var isShowingQueueSheet = false
+    @State private var isImportingPlaylist = false
+    @State private var importAlertTitle = ""
+    @State private var importAlertMessage = ""
+    @State private var isShowingImportAlert = false
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -185,6 +190,46 @@ public struct PlaylistsTabView: View {
                     Text("確定要刪除「\(target.name)」嗎？此操作不會刪除媒體庫中的歌曲檔案。")
                 }
             }
+            .fileImporter(
+                isPresented: $isImportingPlaylist,
+                allowedContentTypes: [
+                    .json,
+                    UTType(filenameExtension: "m3u8") ?? .plainText,
+                    UTType(filenameExtension: "m3u") ?? .plainText,
+                    .plainText
+                ],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    Task {
+                        do {
+                            let imported = try await env.importPlaylist(from: url)
+                            await reloadPlaylists()
+                            importAlertTitle = "匯入完成"
+                            if imported.missingCount > 0 {
+                                importAlertMessage = "已匯入「\(imported.playlist.name)」：成功匹配 \(imported.matchedCount) 首歌曲，未找到 \(imported.missingCount) 首。"
+                            } else {
+                                importAlertMessage = "已匯入「\(imported.playlist.name)」：成功匹配 \(imported.matchedCount) 首歌曲。"
+                            }
+                        } catch {
+                            importAlertTitle = "匯入失敗"
+                            importAlertMessage = error.localizedDescription
+                        }
+                        isShowingImportAlert = true
+                    }
+                case .failure(let error):
+                    importAlertTitle = "無法開啟檔案"
+                    importAlertMessage = error.localizedDescription
+                    isShowingImportAlert = true
+                }
+            }
+            .alert(importAlertTitle, isPresented: $isShowingImportAlert) {
+                Button("確定", role: .cancel) {}
+            } message: {
+                Text(importAlertMessage)
+            }
         }
     }
 
@@ -208,6 +253,26 @@ public struct PlaylistsTabView: View {
                     .padding(.horizontal, 14)
                     .frame(height: 36)
                     .background(OleinPalette.quickActionFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    isImportingPlaylist = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("匯入")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 13)
+                    .frame(height: 36)
+                    .background(OleinPalette.surfaceElevated, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
+                    )
                 }
                 .buttonStyle(.plain)
 

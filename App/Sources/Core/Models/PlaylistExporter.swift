@@ -232,6 +232,168 @@ public enum PlaylistExporter {
         return stem.isEmpty ? "playlist" : stem
     }
 
+    /// Structured representation returned when parsing an imported `.json` or `.m3u8` playlist.
+    public struct ImportedPlaylistDocument: Sendable, Equatable {
+        public struct ImportedTrack: Sendable, Equatable {
+            public let title: String
+            public let artist: String
+            public let album: String?
+            public let duration: TimeInterval
+            public let relativePath: String
+
+            public init(
+                title: String,
+                artist: String,
+                album: String? = nil,
+                duration: TimeInterval = 0,
+                relativePath: String
+            ) {
+                self.title = title
+                self.artist = artist
+                self.album = album
+                self.duration = duration
+                self.relativePath = relativePath
+            }
+        }
+
+        public let name: String
+        public let description: String?
+        public let tracks: [ImportedTrack]
+
+        public init(name: String, description: String? = nil, tracks: [ImportedTrack]) {
+            self.name = name
+            self.description = description
+            self.tracks = tracks
+        }
+    }
+
+    private struct TolerantJSONPlaylist: Decodable {
+        struct TolerantTrack: Decodable {
+            let title: String?
+            let artist: String?
+            let album: String?
+            let duration: TimeInterval?
+            let relativePath: String?
+            let path: String?
+        }
+
+        let name: String?
+        let description: String?
+        let tracks: [TolerantTrack]
+    }
+
+    /// Parses an exported `.json` playlist document (or compatible minimal JSON with `tracks`).
+    public static func parseJSON(
+        _ data: Data,
+        fallbackName: String = "匯入的播放清單"
+    ) throws -> ImportedPlaylistDocument {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(TolerantJSONPlaylist.self, from: data)
+        let rawName = decoded.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedName = rawName.isEmpty ? fallbackName : rawName
+        let rawDesc = decoded.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDesc = (rawDesc?.isEmpty == false) ? rawDesc : nil
+
+        let tracks: [ImportedPlaylistDocument.ImportedTrack] = decoded.tracks.compactMap { entry in
+            let path = (entry.relativePath ?? entry.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = (entry.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let artist = (entry.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty || !title.isEmpty else { return nil }
+            return ImportedPlaylistDocument.ImportedTrack(
+                title: title,
+                artist: artist,
+                album: entry.album?.trimmingCharacters(in: .whitespacesAndNewlines),
+                duration: max(0, entry.duration ?? 0),
+                relativePath: path
+            )
+        }
+
+        return ImportedPlaylistDocument(name: resolvedName, description: resolvedDesc, tracks: tracks)
+    }
+
+    /// Parses an extended UTF-8 `.m3u8` / `.m3u` playlist string.
+    public static func parseM3U8(
+        _ content: String,
+        fallbackName: String = "匯入的播放清單"
+    ) -> ImportedPlaylistDocument {
+        var playlistName = fallbackName
+        var tracks: [ImportedPlaylistDocument.ImportedTrack] = []
+        var pendingTitle = ""
+        var pendingArtist = ""
+        var pendingDuration: TimeInterval = 0
+
+        let lines = content
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+
+            if line.hasPrefix("#PLAYLIST:") {
+                let candidate = String(line.dropFirst("#PLAYLIST:".count)).trimmingCharacters(in: .whitespaces)
+                if !candidate.isEmpty {
+                    playlistName = candidate
+                }
+            } else if line.hasPrefix("#EXTINF:") {
+                let payload = String(line.dropFirst("#EXTINF:".count))
+                if let commaIndex = payload.firstIndex(of: ",") {
+                    let durPart = payload[..<commaIndex].trimmingCharacters(in: .whitespaces)
+                    pendingDuration = max(0, TimeInterval(durPart) ?? 0)
+                    let display = payload[payload.index(after: commaIndex)...].trimmingCharacters(in: .whitespaces)
+                    if let sepRange = display.range(of: " - ") {
+                        pendingArtist = String(display[..<sepRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                        pendingTitle = String(display[sepRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    } else {
+                        pendingArtist = ""
+                        pendingTitle = display
+                    }
+                }
+            } else if line.hasPrefix("#") {
+                continue
+            } else {
+                tracks.append(
+                    ImportedPlaylistDocument.ImportedTrack(
+                        title: pendingTitle,
+                        artist: pendingArtist,
+                        album: nil,
+                        duration: pendingDuration,
+                        relativePath: line
+                    )
+                )
+                pendingTitle = ""
+                pendingArtist = ""
+                pendingDuration = 0
+            }
+        }
+
+        return ImportedPlaylistDocument(name: playlistName, description: nil, tracks: tracks)
+    }
+
+    /// Parses either `.json` or `.m3u8`/`.m3u` playlist data based on file extension (with JSON sniffing fallback).
+    public static func parse(
+        data: Data,
+        fileExtension: String,
+        fallbackName: String = "匯入的播放清單"
+    ) throws -> ImportedPlaylistDocument {
+        let ext = fileExtension.lowercased()
+        if ext == "m3u8" || ext == "m3u" {
+            let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            return parseM3U8(text, fallbackName: fallbackName)
+        }
+        if ext == "json" {
+            return try parseJSON(data, fallbackName: fallbackName)
+        }
+        // For .txt or unknown extensions, detect JSON vs M3U8 cleanly.
+        let trimmed = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{") {
+            return try parseJSON(data, fallbackName: fallbackName)
+        }
+        return parseM3U8(trimmed, fallbackName: fallbackName)
+    }
+
     private static func sanitizeSingleLine(_ text: String) -> String {
         text
             .replacingOccurrences(of: "\r\n", with: " ")
