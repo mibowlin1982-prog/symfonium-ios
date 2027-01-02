@@ -816,6 +816,7 @@ public final class AudioPlayerEngine {
     private var routeDisconnectPausedAt: Date?
     private var routeResumeTask: Task<Void, Never>?
     private var needsEngineResyncAfterConfigChange = false
+    private var wasPlayingBeforeInterruption = false
     private var lastPeriodicNowPlayingSyncAt: Date = .distantPast
     nonisolated(unsafe) private var engineConfigObserver: NSObjectProtocol?
 
@@ -880,6 +881,7 @@ public final class AudioPlayerEngine {
             routeDisconnectPausedAt = nil
             routeResumeTask?.cancel()
             routeResumeTask = nil
+            wasPlayingBeforeInterruption = false
         }
         guard playbackState == .playing || playbackState == .buffering else { return }
         playerNode.pause()
@@ -1060,6 +1062,7 @@ public final class AudioPlayerEngine {
         routeResumeTask?.cancel()
         routeResumeTask = nil
         needsEngineResyncAfterConfigChange = false
+        wasPlayingBeforeInterruption = false
         decodeCancelToken?.cancel()
         progressTimer?.cancel()
         progressTimer = nil
@@ -1091,6 +1094,7 @@ public final class AudioPlayerEngine {
     /// runs exclusively on Chromecast (no phantom local decoding or drift on disconnect).
     public func handleCastDidConnect() {
         loadGeneration &+= 1
+        wasPlayingBeforeInterruption = false
         isCastActive = true
         isCastPlaying = true
         decodeCancelToken?.cancel()
@@ -1167,11 +1171,35 @@ public final class AudioPlayerEngine {
             self?.handleExternalRouteSwitched(portName: portName)
         }
         sessionCoordinator.onInterruptionBegan = { [weak self] in
-            self?.pauseInternal(clearRouteResume: false)
+            guard let self else { return }
+            let wasPlaying = (self.playbackState == .playing || self.playbackState == .buffering)
+            self.wasPlayingBeforeInterruption = wasPlaying
+            AppLogger.shared.info(
+                "AudioEngine",
+                "Interruption began (wasPlaying=\(wasPlaying), castActive=\(self.isCastActive))"
+            )
+            self.pauseInternal(clearRouteResume: false)
         }
         sessionCoordinator.onInterruptionEnded = { [weak self] shouldResume in
-            if shouldResume {
-                self?.resume()
+            guard let self else { return }
+            let wasPlaying = self.wasPlayingBeforeInterruption
+            self.wasPlayingBeforeInterruption = false
+            guard !self.isCastActive else {
+                AppLogger.shared.info("AudioEngine", "Interruption ended during Cast — ignoring local resume")
+                return
+            }
+            let allowResume = AudioRouteChangePolicy.shouldResumeAfterInterruption(
+                wasPlayingBeforeInterruption: wasPlaying,
+                systemShouldResume: shouldResume
+            )
+            if allowResume {
+                AppLogger.shared.info("AudioEngine", "Interruption ended — resuming playback (wasPlaying=true, systemShouldResume=true)")
+                self.resume()
+            } else {
+                AppLogger.shared.info(
+                    "AudioEngine",
+                    "Interruption ended — staying paused (wasPlaying=\(wasPlaying), systemShouldResume=\(shouldResume))"
+                )
             }
         }
         queue.onPlaybackModeChanged = { [weak self] repeatMode, isShuffled in

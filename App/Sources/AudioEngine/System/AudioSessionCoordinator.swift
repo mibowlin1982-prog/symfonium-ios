@@ -130,6 +130,15 @@ public enum AudioRouteChangePolicy {
             windowSeconds: windowSeconds
         )
     }
+
+    /// Returns `true` only when playback was actively playing right before an audio interruption
+    /// (e.g. a phone call) AND iOS signals `.shouldResume` when the interruption ends.
+    public static func shouldResumeAfterInterruption(
+        wasPlayingBeforeInterruption: Bool,
+        systemShouldResume: Bool
+    ) -> Bool {
+        wasPlayingBeforeInterruption && systemShouldResume
+    }
 }
 
 /// Coordinates iOS `AVAudioSession` configuration (`.playback` + `.longFormAudio`),

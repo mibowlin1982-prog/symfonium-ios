@@ -480,6 +480,33 @@ final class PlaybackAndDSPTests: XCTestCase {
         XCTAssertEqual(events[3].0, .off)
         XCTAssertEqual(events[3].1, true)
     }
+
+    func testShouldResumeAfterInterruptionRequiresPriorPlayback() {
+        XCTAssertFalse(
+            AudioRouteChangePolicy.shouldResumeAfterInterruption(
+                wasPlayingBeforeInterruption: false,
+                systemShouldResume: true
+            )
+        )
+        XCTAssertFalse(
+            AudioRouteChangePolicy.shouldResumeAfterInterruption(
+                wasPlayingBeforeInterruption: false,
+                systemShouldResume: false
+            )
+        )
+        XCTAssertFalse(
+            AudioRouteChangePolicy.shouldResumeAfterInterruption(
+                wasPlayingBeforeInterruption: true,
+                systemShouldResume: false
+            )
+        )
+        XCTAssertTrue(
+            AudioRouteChangePolicy.shouldResumeAfterInterruption(
+                wasPlayingBeforeInterruption: true,
+                systemShouldResume: true
+            )
+        )
+    }
 }
 
 private final class NoopRemoteProvider: RemoteMediaProvider, @unchecked Sendable {
