@@ -6,6 +6,7 @@ import SwiftUI
 /// swipe-to-remove, shuffle/repeat controls, and clear queue.
 public struct QueueSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppEnvironment.self) private var env: AppEnvironment?
 
     @Bindable public var engine: AudioPlayerEngine
     public var themeEngine: OleinThemeEngine
@@ -68,16 +69,45 @@ public struct QueueSheet: View {
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        queue.toggleShuffle()
+                        Task {
+                            if let env {
+                                _ = await env.cycleShuffleModeWithSmartRecommendation()
+                            } else {
+                                _ = queue.cycleShuffleMode()
+                            }
+                        }
                     } label: {
-                        Image(systemName: "shuffle")
-                            .foregroundStyle(
-                                queue.isShuffled
-                                    ? palette.accent.swiftUIColor
-                                    : palette.inkSecondary.swiftUIColor
-                            )
+                        Group {
+                            if queue.shuffleMode == .smart {
+                                HStack(spacing: 1) {
+                                    Image(systemName: "shuffle")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Image(systemName: "sparkle")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .offset(y: -3.5)
+                                }
+                            } else {
+                                Image(systemName: "shuffle")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                        }
+                        .foregroundStyle(
+                            queue.isShuffled
+                                ? palette.surfacePill.swiftUIColor
+                                : palette.inkSecondary.swiftUIColor
+                        )
+                        .padding(.horizontal, queue.shuffleMode == .smart ? 5 : 4)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(queue.isShuffled ? palette.inkPrimary.swiftUIColor : Color.clear)
+                        )
                     }
-                    .accessibilityLabel(queue.isShuffled ? "關閉隨機播放" : "開啟隨機播放")
+                    .accessibilityLabel(
+                        queue.shuffleMode == .smart
+                            ? "智慧隨機播放"
+                            : (queue.shuffleMode == .queue ? "隨機播放：目前佇列" : "開啟隨機播放")
+                    )
 
                     Button {
                         queue.cycleRepeatMode()

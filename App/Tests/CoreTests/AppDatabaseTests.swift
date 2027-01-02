@@ -365,4 +365,55 @@ final class AppDatabaseTests: XCTestCase {
         )
         XCTAssertEqual(try Data(contentsOf: jsonURL), expectedSlashJSON)
     }
+
+    func testPlaylistReorderTracksPersistsOrderAndCompactsPositions() async throws {
+        let appDB = try AppDatabase.inMemory()
+        let server = ServerProfile.synologyDS223Preset(
+            primaryLANHost: "192.168.1.50",
+            fallbackDDNSHost: "nas.synology.me",
+            username: "music"
+        )
+        let trackA = Track(serverID: server.id, title: "A", artistName: "Art", duration: 100, filePath: "/a.flac")
+        let trackB = Track(serverID: server.id, title: "B", artistName: "Art", duration: 120, filePath: "/b.flac")
+        let trackC = Track(serverID: server.id, title: "C", artistName: "Art", duration: 140, filePath: "/c.flac")
+        let trackD = Track(serverID: server.id, title: "D", artistName: "Art", duration: 160, filePath: "/d.flac")
+
+        try await appDB.dbWriter.write { db in
+            try server.insert(db)
+            try trackA.insert(db)
+            try trackB.insert(db)
+            try trackC.insert(db)
+            try trackD.insert(db)
+        }
+
+        let created = try await appDB.createPlaylist(
+            name: "Reorder Test",
+            trackIDs: [trackA.id, trackB.id, trackC.id, trackD.id]
+        )
+
+        // Full reorder to [C, A, D, B]
+        try await appDB.reorderTracks(
+            inPlaylist: created.id,
+            orderedTrackIDs: [trackC.id, trackA.id, trackD.id, trackB.id]
+        )
+        let reordered = try await appDB.fetchTracks(inPlaylist: created.id)
+        XCTAssertEqual(reordered.map(\.id), [trackC.id, trackA.id, trackD.id, trackB.id])
+
+        let positions = try await appDB.dbWriter.read { db in
+            try Int.fetchAll(
+                db,
+                sql: "SELECT position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
+                arguments: [created.id.uuidString]
+            )
+        }
+        XCTAssertEqual(positions, [0, 1, 2, 3])
+
+        // Partial reorder preserves omitted tracks at the end in their previous relative order.
+        try await appDB.reorderTracks(
+            inPlaylist: created.id,
+            orderedTrackIDs: [trackD.id, trackB.id]
+        )
+        let afterPartial = try await appDB.fetchTracks(inPlaylist: created.id)
+        XCTAssertEqual(afterPartial.map(\.id), [trackD.id, trackB.id, trackC.id, trackA.id])
+    }
 }

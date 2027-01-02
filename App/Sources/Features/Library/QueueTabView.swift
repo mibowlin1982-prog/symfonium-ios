@@ -129,18 +129,37 @@ public struct QueueTabView: View {
             Spacer(minLength: 6)
 
             Button {
-                _ = queue.toggleShuffle()
+                Task {
+                    _ = await env.cycleShuffleModeWithSmartRecommendation()
+                }
             } label: {
-                Image(systemName: "shuffle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(queue.isShuffled ? OleinPalette.quickActionForeground : .secondary)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        Circle().fill(queue.isShuffled ? OleinPalette.quickActionFill : OleinPalette.surface)
-                    )
+                Group {
+                    if queue.shuffleMode == .smart {
+                        HStack(spacing: 1) {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 13, weight: .semibold))
+                            Image(systemName: "sparkle")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .offset(y: -3.5)
+                        }
+                    } else {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(queue.isShuffled ? OleinPalette.quickActionForeground : .secondary)
+                .frame(width: queue.shuffleMode == .smart ? 40 : 36, height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(queue.isShuffled ? OleinPalette.quickActionFill : OleinPalette.surface)
+                )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(queue.isShuffled ? "關閉隨機播放" : "開啟隨機播放")
+            .accessibilityLabel(
+                queue.shuffleMode == .smart
+                    ? "智慧隨機播放"
+                    : (queue.shuffleMode == .queue ? "隨機播放：目前佇列" : "開啟隨機播放")
+            )
 
             Button {
                 _ = queue.cycleRepeatMode()

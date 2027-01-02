@@ -507,6 +507,116 @@ extension AppEnvironment {
         }
     }
 
+    /// Returns shuffled smart-shuffle recommendations matching the seed track's genre(s) or artist/album artist.
+    /// Interleaves genre matches (other artists) with same-artist tracks, and pads with random library tracks
+    /// if fewer than 15 related tracks exist so the smart queue always stays varied.
+    public func smartShuffleTracks(
+        seedTrack: Track,
+        excluding excludedIDs: Set<UUID> = [],
+        limit: Int = 40
+    ) async -> [Track] {
+        let targetCount = max(1, limit)
+        let excludedSet = excludedIDs.union([seedTrack.id])
+        let ignoredArtists: Set<String> = ["", "unknown artist", "unknown", "various artists", "未知演出者", "群星"]
+        let ignoredGenres: Set<String> = ["", "unknown", "未知曲風", "other", "其他"]
+
+        let rawArtist = seedTrack.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedArtist = ignoredArtists.contains(rawArtist.lowercased()) ? nil : rawArtist
+        let rawAlbumArtist = seedTrack.albumArtistName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedAlbumArtist = ignoredArtists.contains(rawAlbumArtist.lowercased()) ? nil : rawAlbumArtist
+
+        let genreTokens: [String] = (seedTrack.genre ?? "")
+            .components(separatedBy: CharacterSet(charactersIn: "/,;|"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !ignoredGenres.contains($0) && $0.count >= 2 }
+
+        do {
+            let candidates = try await database.dbWriter.read { db -> (sameArtist: [Track], sameGenre: [Track], fallback: [Track]) in
+                var sameArtist: [Track] = []
+                var sameGenre: [Track] = []
+
+                // 1. Same artist / album artist / artist_id.
+                var artistClauses: [String] = []
+                var artistArgs: [DatabaseValueConvertible] = []
+                if let artistID = seedTrack.artistID {
+                    artistClauses.append("artist_id = ?")
+                    artistArgs.append(artistID.uuidString)
+                }
+                if let normalizedArtist {
+                    artistClauses.append("LOWER(artist) = LOWER(?)")
+                    artistArgs.append(normalizedArtist)
+                    artistClauses.append("LOWER(album_artist) = LOWER(?)")
+                    artistArgs.append(normalizedArtist)
+                }
+                if let normalizedAlbumArtist, normalizedAlbumArtist.lowercased() != normalizedArtist?.lowercased() {
+                    artistClauses.append("LOWER(artist) = LOWER(?)")
+                    artistArgs.append(normalizedAlbumArtist)
+                    artistClauses.append("LOWER(album_artist) = LOWER(?)")
+                    artistArgs.append(normalizedAlbumArtist)
+                }
+                if !artistClauses.isEmpty {
+                    let sql = "SELECT * FROM tracks WHERE (\(artistClauses.joined(separator: " OR "))) ORDER BY RANDOM() LIMIT ?"
+                    artistArgs.append(targetCount)
+                    sameArtist = try Track.fetchAll(db, sql: sql, arguments: StatementArguments(artistArgs))
+                }
+
+                // 2. Similar genre tokens.
+                if !genreTokens.isEmpty {
+                    var genreClauses: [String] = []
+                    var genreArgs: [DatabaseValueConvertible] = []
+                    for token in genreTokens.prefix(4) {
+                        genreClauses.append("LOWER(genre) LIKE ?")
+                        genreArgs.append("%\(token)%")
+                    }
+                    let sql = "SELECT * FROM tracks WHERE genre IS NOT NULL AND (\(genreClauses.joined(separator: " OR "))) ORDER BY RANDOM() LIMIT ?"
+                    genreArgs.append(targetCount * 2)
+                    sameGenre = try Track.fetchAll(db, sql: sql, arguments: StatementArguments(genreArgs))
+                }
+
+                // 3. Random fallback pool if matches are scarce.
+                let fallback = try Track.fetchAll(
+                    db,
+                    sql: "SELECT * FROM tracks ORDER BY RANDOM() LIMIT ?",
+                    arguments: [targetCount * 2]
+                )
+                return (sameArtist, sameGenre, fallback)
+            }
+
+            var seen = excludedSet
+            let uniqueArtist = candidates.sameArtist.filter { seen.insert($0.id).inserted }
+            let uniqueGenre = candidates.sameGenre.filter { seen.insert($0.id).inserted }
+
+            // Interleave ~2 genre matches (different artists) per 1 same-artist match for radio-like variety.
+            var mixed: [Track] = []
+            mixed.reserveCapacity(targetCount)
+            var gi = 0
+            var ai = 0
+            while mixed.count < targetCount && (gi < uniqueGenre.count || ai < uniqueArtist.count) {
+                for _ in 0..<2 where gi < uniqueGenre.count && mixed.count < targetCount {
+                    mixed.append(uniqueGenre[gi])
+                    gi += 1
+                }
+                if ai < uniqueArtist.count && mixed.count < targetCount {
+                    mixed.append(uniqueArtist[ai])
+                    ai += 1
+                }
+            }
+
+            let minDesiredCount = min(targetCount, 15)
+            if mixed.count < minDesiredCount {
+                for track in candidates.fallback where mixed.count < targetCount {
+                    if seen.insert(track.id).inserted {
+                        mixed.append(track)
+                    }
+                }
+            }
+
+            return Array(mixed.prefix(targetCount))
+        } catch {
+            return []
+        }
+    }
+
     /// Full-text search across tracks (FTS5) plus matching albums and artists.
     public func search(query: String, limit: Int = 50) async -> LibrarySearchResults {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

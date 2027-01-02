@@ -561,7 +561,8 @@ public struct SongsTabView: View {
     private func playAll(shuffled: Bool) {
         let list = filteredSongs
         guard !list.isEmpty else { return }
-        Task { await env.play(tracks: shuffled ? list.shuffled() : list, startIndex: 0) }
+        let startIndex = shuffled ? Int.random(in: 0..<list.count) : 0
+        Task { await env.play(tracks: list, startIndex: startIndex, shuffleMode: shuffled ? .queue : .off) }
     }
 
     private func showToast(_ text: String) {

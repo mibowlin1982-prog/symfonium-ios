@@ -315,6 +315,73 @@ public final class AppDatabase: Sendable {
         }
     }
 
+    /// Reorders tracks inside `playlistID` to match `orderedTrackIDs` and compacts positions to `0..<count`.
+    /// Any existing tracks omitted from `orderedTrackIDs` are preserved at the end in their previous order.
+    public func reorderTracks(inPlaylist playlistID: UUID, orderedTrackIDs: [UUID]) async throws {
+        let now = Date()
+        let playlistIDString = playlistID.uuidString
+        try await dbWriter.write { db in
+            let exists = try Bool.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) > 0 FROM playlists WHERE id = ?",
+                arguments: [playlistIDString]
+            ) ?? false
+            guard exists else {
+                throw PlaylistError.playlistNotFound(playlistID)
+            }
+
+            let existingRows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, track_id FROM playlist_tracks
+                    WHERE playlist_id = ?
+                    ORDER BY position ASC, added_at ASC
+                    """,
+                arguments: [playlistIDString]
+            )
+            guard !existingRows.isEmpty else { return }
+
+            var entryIDByTrackID: [String: String] = [:]
+            var existingOrder: [String] = []
+            entryIDByTrackID.reserveCapacity(existingRows.count)
+            existingOrder.reserveCapacity(existingRows.count)
+
+            for row in existingRows {
+                guard let entryID: String = row["id"], let trackID: String = row["track_id"] else {
+                    continue
+                }
+                if entryIDByTrackID[trackID] == nil {
+                    entryIDByTrackID[trackID] = entryID
+                    existingOrder.append(trackID)
+                }
+            }
+
+            var finalEntryIDs: [String] = []
+            finalEntryIDs.reserveCapacity(existingOrder.count)
+            var seenTrackIDs = Set<String>()
+
+            for trackID in orderedTrackIDs {
+                let key = trackID.uuidString
+                if let entryID = entryIDByTrackID[key], seenTrackIDs.insert(key).inserted {
+                    finalEntryIDs.append(entryID)
+                }
+            }
+            for trackID in existingOrder where seenTrackIDs.insert(trackID).inserted {
+                if let entryID = entryIDByTrackID[trackID] {
+                    finalEntryIDs.append(entryID)
+                }
+            }
+
+            for (position, entryID) in finalEntryIDs.enumerated() {
+                try db.execute(
+                    sql: "UPDATE playlist_tracks SET position = ? WHERE id = ?",
+                    arguments: [position, entryID]
+                )
+            }
+            try Self.recalculatePlaylistStats(playlistID: playlistIDString, updatedAt: now, in: db)
+        }
+    }
+
     // MARK: - Playlist Helpers
 
     private static func fetchPlaylistSync(id: UUID, in db: Database) -> Playlist? {

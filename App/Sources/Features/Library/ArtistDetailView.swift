@@ -291,8 +291,8 @@ public struct ArtistDetailView: View {
 
     private func playAll(shuffled: Bool) {
         guard !tracks.isEmpty else { return }
-        let ordered = shuffled ? tracks.shuffled() : tracks
-        Task { await env.play(tracks: ordered, startIndex: 0) }
+        let startIndex = shuffled ? Int.random(in: 0..<tracks.count) : 0
+        Task { await env.play(tracks: tracks, startIndex: startIndex, shuffleMode: shuffled ? .queue : .off) }
     }
 
     // MARK: - Multi-Select

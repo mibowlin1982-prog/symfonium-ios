@@ -129,6 +129,12 @@ extension AppEnvironment {
         bumpLibraryVersion()
     }
 
+    /// Persists a user-reordered track sequence inside `playlistID`.
+    public func reorderTracks(inPlaylist playlistID: UUID, orderedTrackIDs: [UUID]) async throws {
+        try await database.reorderTracks(inPlaylist: playlistID, orderedTrackIDs: orderedTrackIDs)
+        bumpLibraryVersion()
+    }
+
     /// Imports an exported `.json` or `.m3u8` playlist file by matching tracks against the local library
     /// using normalized file path first, then case-insensitive `title + artist` fallback.
     public func importPlaylist(from url: URL) async throws -> PlaylistImportResult {

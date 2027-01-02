@@ -507,6 +507,100 @@ final class PlaybackAndDSPTests: XCTestCase {
             )
         )
     }
+
+    func testSetQueueResetsShuffleAndRepeatModesAndNotifies() {
+        let queue = PlaybackQueue()
+        let firstAlbum = makeTracks(count: 3)
+        queue.setQueue(firstAlbum, startIndex: 0)
+        queue.setRepeatMode(.one)
+        queue.setShuffleMode(.smart)
+
+        var events: [(RepeatMode, Bool)] = []
+        queue.onPlaybackModeChanged = { repeatMode, isShuffled in
+            events.append((repeatMode, isShuffled))
+        }
+
+        let secondAlbum = [
+            Track(serverID: firstAlbum[0].serverID, title: "New 1", artistName: "Artist B", filePath: "/new1.flac"),
+            Track(serverID: firstAlbum[0].serverID, title: "New 2", artistName: "Artist B", filePath: "/new2.flac")
+        ]
+        queue.setQueue(secondAlbum, startIndex: 0)
+
+        XCTAssertEqual(queue.repeatMode, .off)
+        XCTAssertEqual(queue.shuffleMode, .off)
+        XCTAssertFalse(queue.isShuffled)
+        XCTAssertEqual(queue.items.map(\.track.title), ["New 1", "New 2"])
+        XCTAssertEqual(queue.currentIndex, 0)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events[0].0, .off)
+        XCTAssertEqual(events[0].1, false)
+    }
+
+    func testCycleShuffleModeAndSmartShufflePreservesOriginalOrder() {
+        let queue = PlaybackQueue()
+        let album = makeTracks(count: 4)
+        queue.setQueue(album, startIndex: 1) // Track 2
+        let serverID = album[0].serverID
+
+        // 1st tap: .off -> .queue
+        XCTAssertEqual(queue.cycleShuffleMode(), .queue)
+        XCTAssertEqual(queue.shuffleMode, .queue)
+        XCTAssertTrue(queue.isShuffled)
+        XCTAssertEqual(queue.currentTrack?.title, "Track 2")
+        XCTAssertEqual(queue.count, 4)
+
+        // 2nd tap: .queue -> .smart
+        XCTAssertEqual(queue.cycleShuffleMode(), .smart)
+        XCTAssertEqual(queue.shuffleMode, .smart)
+        let smartTracks = [
+            Track(serverID: serverID, title: "Smart 1", artistName: "Similar A", genre: "Pop", filePath: "/s1.flac"),
+            album[1], // duplicate of current track should be skipped
+            Track(serverID: serverID, title: "Smart 2", artistName: "Similar B", genre: "Pop", filePath: "/s2.flac"),
+            Track(serverID: serverID, title: "Smart 3", artistName: "Artist 2", genre: "Pop", filePath: "/s3.flac")
+        ]
+        queue.applySmartShuffleTracks(smartTracks)
+        XCTAssertEqual(queue.items.map(\.track.title), ["Track 2", "Smart 1", "Smart 2", "Smart 3"])
+        XCTAssertEqual(queue.currentIndex, 0)
+
+        // 3rd tap: .smart -> .off restores original album order and current index
+        XCTAssertEqual(queue.cycleShuffleMode(), .off)
+        XCTAssertEqual(queue.shuffleMode, .off)
+        XCTAssertFalse(queue.isShuffled)
+        XCTAssertEqual(queue.items.map(\.track.title), album.map(\.title))
+        XCTAssertEqual(queue.currentIndex, 1)
+        XCTAssertEqual(queue.currentTrack?.title, "Track 2")
+    }
+
+    func testSmartShuffleOffAfterAutoAdvanceKeepsCurrentTrack() {
+        let queue = PlaybackQueue()
+        let album = makeTracks(count: 3)
+        queue.setQueue(album, startIndex: 0)
+        let smart = Track(serverID: album[0].serverID, title: "Smart Only", artistName: "Sim", filePath: "/sim.flac")
+
+        _ = queue.cycleShuffleMode() // .queue
+        _ = queue.cycleShuffleMode() // .smart
+        queue.applySmartShuffleTracks([smart])
+
+        // Advance into the smart-recommended track
+        XCTAssertEqual(queue.advanceToNext()?.track.title, "Smart Only")
+
+        // Turning shuffle off keeps Smart Only playing at index 0 followed by restored original album
+        XCTAssertEqual(queue.cycleShuffleMode(), .off)
+        XCTAssertEqual(queue.currentTrack?.title, "Smart Only")
+        XCTAssertEqual(queue.currentIndex, 0)
+        XCTAssertEqual(queue.items.map(\.track.title), ["Smart Only", "Track 1", "Track 2", "Track 3"])
+    }
+
+    func testSmartShuffleEmptyRecommendationsKeepsQueue() {
+        let queue = PlaybackQueue()
+        let album = makeTracks(count: 3)
+        queue.setQueue(album, startIndex: 0)
+
+        queue.applySmartShuffleTracks([])
+        XCTAssertEqual(queue.shuffleMode, .smart)
+        XCTAssertEqual(queue.count, 3)
+        XCTAssertEqual(queue.currentTrack?.title, "Track 1")
+    }
 }
 
 private final class NoopRemoteProvider: RemoteMediaProvider, @unchecked Sendable {

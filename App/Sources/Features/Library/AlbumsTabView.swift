@@ -542,7 +542,9 @@ public struct AlbumsTabView: View {
         Button {
             Task {
                 let tracks = await env.tracks(inAlbum: album.id)
-                await env.play(tracks: tracks.shuffled(), startIndex: 0)
+                guard !tracks.isEmpty else { return }
+                let startIndex = Int.random(in: 0..<tracks.count)
+                await env.play(tracks: tracks, startIndex: startIndex, shuffleMode: .queue)
             }
         } label: {
             Label("隨機播放", systemImage: "shuffle")
@@ -670,7 +672,8 @@ public struct AlbumsTabView: View {
                 genre: selectedGenre
             )
             guard !tracks.isEmpty else { return }
-            await env.play(tracks: shuffled ? tracks.shuffled() : tracks, startIndex: 0)
+            let startIndex = shuffled ? Int.random(in: 0..<tracks.count) : 0
+            await env.play(tracks: tracks, startIndex: startIndex, shuffleMode: shuffled ? .queue : .off)
         }
     }
 

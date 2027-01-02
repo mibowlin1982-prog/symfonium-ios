@@ -9,6 +9,16 @@ public enum RepeatMode: String, Sendable, Codable, CaseIterable, Equatable {
     case one
 }
 
+/// Shuffle behavior for the playback queue.
+public enum ShuffleMode: String, Sendable, Codable, CaseIterable, Equatable {
+    /// Plays tracks in their original queue order.
+    case off
+    /// Shuffles tracks currently inside the queue (album/playlist).
+    case queue
+    /// Keeps the current track playing and populates upcoming tracks with similar genre/artist songs from the library.
+    case smart
+}
+
 /// An individual entry in `PlaybackQueue`, allowing duplicate tracks with distinct identities.
 public struct QueueItem: Sendable, Identifiable, Equatable, Hashable {
     public let id: UUID
@@ -22,7 +32,7 @@ public struct QueueItem: Sendable, Identifiable, Equatable, Hashable {
     }
 }
 
-/// Manages the active playback queue: shuffle, repeat, drag-reorder, play-next injection,
+/// Manages the active playback queue: shuffle (normal & smart), repeat, drag-reorder, play-next injection,
 /// and gapless next-track pre-selection when `<= 15s` remain on the current track.
 @MainActor
 @Observable
@@ -33,8 +43,13 @@ public final class PlaybackQueue {
     public private(set) var items: [QueueItem] = []
     public private(set) var currentIndex: Int?
     public private(set) var repeatMode: RepeatMode = .off
-    public private(set) var isShuffled: Bool = false
+    public private(set) var shuffleMode: ShuffleMode = .off
     public private(set) var preselectedNextItem: QueueItem?
+
+    /// Convenience flag indicating whether either normal queue shuffle or smart shuffle is active.
+    public var isShuffled: Bool {
+        shuffleMode != .off
+    }
 
     /// Preserves the unshuffled order so toggling shuffle off restores the original sequence.
     private var unshuffledItems: [QueueItem] = []
@@ -68,7 +83,14 @@ public final class PlaybackQueue {
     // MARK: - Queue Population & Modification
 
     /// Replaces the entire queue with `tracks` and sets `currentIndex` to `startIndex`.
-    public func setQueue(_ tracks: [Track], startIndex: Int = 0) {
+    /// By default resets `shuffleMode` and `repeatMode` to `.off` when switching to a new album/playlist/queue.
+    public func setQueue(_ tracks: [Track], startIndex: Int = 0, resetPlaybackModes: Bool = true) {
+        let modeChanged = resetPlaybackModes && (repeatMode != .off || shuffleMode != .off)
+        if resetPlaybackModes {
+            repeatMode = .off
+            shuffleMode = .off
+        }
+
         let newItems = tracks.map { QueueItem(track: $0) }
         unshuffledItems = newItems
         preselectedNextItem = nil
@@ -76,11 +98,14 @@ public final class PlaybackQueue {
         guard !newItems.isEmpty else {
             items = []
             currentIndex = nil
+            if modeChanged {
+                onPlaybackModeChanged?(repeatMode, isShuffled)
+            }
             return
         }
 
         let clampedStart = min(max(0, startIndex), newItems.count - 1)
-        if isShuffled {
+        if shuffleMode != .off {
             let anchor = newItems[clampedStart]
             var rest = newItems
             rest.remove(at: clampedStart)
@@ -90,6 +115,10 @@ public final class PlaybackQueue {
         } else {
             items = newItems
             currentIndex = clampedStart
+        }
+
+        if modeChanged {
+            onPlaybackModeChanged?(repeatMode, isShuffled)
         }
     }
 
@@ -144,7 +173,7 @@ public final class PlaybackQueue {
         if let currentID {
             currentIndex = items.firstIndex(where: { $0.id == currentID })
         }
-        if !isShuffled {
+        if shuffleMode == .off {
             unshuffledItems = items
         }
         preselectedNextItem = nil
@@ -164,7 +193,7 @@ public final class PlaybackQueue {
         if let currentID {
             currentIndex = items.firstIndex(where: { $0.id == currentID })
         }
-        if !isShuffled {
+        if shuffleMode == .off {
             unshuffledItems = items
         }
         preselectedNextItem = nil
@@ -221,37 +250,134 @@ public final class PlaybackQueue {
         return next
     }
 
-    public func setShuffled(_ enabled: Bool) {
-        guard enabled != isShuffled else { return }
-        isShuffled = enabled
+    public func setShuffleMode(_ mode: ShuffleMode) {
+        guard mode != shuffleMode else { return }
+        let previousMode = shuffleMode
+        shuffleMode = mode
         preselectedNextItem = nil
 
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty else {
+            onPlaybackModeChanged?(repeatMode, isShuffled)
+            return
+        }
 
-        if enabled {
-            unshuffledItems = items
+        switch mode {
+        case .off:
+            let current = currentItem
+            if let currentID = current?.id,
+               let restoredIndex = unshuffledItems.firstIndex(where: { $0.id == currentID }) {
+                items = unshuffledItems
+                currentIndex = restoredIndex
+            } else if let current {
+                // If playback had auto-advanced to a smart-shuffled track outside the original album/playlist,
+                // keep the currently playing track at index 0 followed by the restored original sequence.
+                items = [current] + unshuffledItems
+                currentIndex = 0
+            } else {
+                items = unshuffledItems
+                currentIndex = items.isEmpty ? nil : 0
+            }
+
+        case .queue:
+            if previousMode == .off {
+                unshuffledItems = items
+            }
             if let current = currentItem {
-                var remaining = items.filter { $0.id != current.id }
+                let sourceItems = unshuffledItems.isEmpty ? items : unshuffledItems
+                var remaining = sourceItems.filter { $0.id != current.id }
                 remaining.shuffle()
                 items = [current] + remaining
                 currentIndex = 0
             } else {
                 items.shuffle()
             }
-        } else {
-            let currentID = currentItem?.id
-            items = unshuffledItems
-            if let currentID {
-                currentIndex = items.firstIndex(where: { $0.id == currentID })
+
+        case .smart:
+            if previousMode == .off {
+                unshuffledItems = items
             }
+            // Upcoming recommended tracks are injected by `applySmartShuffleTracks(_:)`.
         }
+
         onPlaybackModeChanged?(repeatMode, isShuffled)
+    }
+
+    /// Transitions shuffle through `.off -> .queue -> .smart -> .off`.
+    @discardableResult
+    public func cycleShuffleMode() -> ShuffleMode {
+        let next: ShuffleMode
+        switch shuffleMode {
+        case .off: next = .queue
+        case .queue: next = .smart
+        case .smart: next = .off
+        }
+        setShuffleMode(next)
+        return next
+    }
+
+    /// Replaces upcoming tracks with smart-shuffled recommendations while preserving `unshuffledItems`
+    /// and keeping the currently playing track anchored at index 0.
+    public func applySmartShuffleTracks(_ recommendedTracks: [Track]) {
+        let wasShuffled = isShuffled
+        if shuffleMode == .off {
+            unshuffledItems = items
+        }
+        shuffleMode = .smart
+        preselectedNextItem = nil
+
+        guard let current = currentItem else {
+            let unique = Self.deduplicatedTracks(recommendedTracks, excluding: [])
+            items = unique.map { QueueItem(track: $0) }
+            currentIndex = items.isEmpty ? nil : 0
+            if !wasShuffled {
+                onPlaybackModeChanged?(repeatMode, true)
+            }
+            return
+        }
+
+        let unique = Self.deduplicatedTracks(recommendedTracks, excluding: [current.track.id])
+        if !unique.isEmpty {
+            items = [current] + unique.map { QueueItem(track: $0) }
+            currentIndex = 0
+        } else if items.count > 1 {
+            // Fallback: keep current queue shuffled if library has no other candidate tracks.
+            var remaining = items.filter { $0.id != current.id }
+            remaining.shuffle()
+            items = [current] + remaining
+            currentIndex = 0
+        } else {
+            items = [current]
+            currentIndex = 0
+        }
+
+        if !wasShuffled {
+            onPlaybackModeChanged?(repeatMode, true)
+        }
+    }
+
+    public func setShuffled(_ enabled: Bool) {
+        setShuffleMode(enabled ? .queue : .off)
     }
 
     @discardableResult
     public func toggleShuffle() -> Bool {
-        setShuffled(!isShuffled)
-        return isShuffled
+        if shuffleMode == .off {
+            setShuffleMode(.queue)
+            return true
+        } else {
+            setShuffleMode(.off)
+            return false
+        }
+    }
+
+    private static func deduplicatedTracks(_ tracks: [Track], excluding excludedIDs: Set<UUID>) -> [Track] {
+        var seen = excludedIDs
+        var result: [Track] = []
+        result.reserveCapacity(tracks.count)
+        for track in tracks where seen.insert(track.id).inserted {
+            result.append(track)
+        }
+        return result
     }
 
     // MARK: - Navigation & Gapless Pre-Selection

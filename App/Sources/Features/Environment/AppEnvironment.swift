@@ -536,7 +536,12 @@ public final class AppEnvironment {
     // MARK: - Playback
 
     /// Plays `tracks` starting at `startIndex` and updates Now Playing artwork/theme state.
-    public func play(tracks: [Track], startIndex: Int = 0) async {
+    /// Switching to a new album/playlist resets `shuffleMode` and `repeatMode` to `.off` unless `shuffleMode` is explicitly provided.
+    public func play(
+        tracks: [Track],
+        startIndex: Int = 0,
+        shuffleMode: ShuffleMode = .off
+    ) async {
         guard !tracks.isEmpty else { return }
         let clamped = min(max(0, startIndex), tracks.count - 1)
         let targetTrack = tracks[clamped]
@@ -546,8 +551,38 @@ public final class AppEnvironment {
             await self?.recordTrackPlay(trackID: targetTrack.id)
         }
 
-        await playerEngine.play(tracks: tracks, startIndex: clamped)
+        playerEngine.queue.setQueue(tracks, startIndex: clamped, resetPlaybackModes: true)
+        if shuffleMode != .off {
+            playerEngine.queue.setShuffleMode(shuffleMode)
+        }
+        await playerEngine.play(tracks: nil, startIndex: 0)
         await updateNowPlayingThemeAndArtwork(for: targetTrack)
+    }
+
+    /// Cycles shuffle mode through `.off -> .queue -> .smart -> .off`.
+    /// When entering `.smart`, queries the library for tracks sharing similar genre or artist and populates upcoming tracks.
+    @discardableResult
+    public func cycleShuffleModeWithSmartRecommendation() async -> (mode: ShuffleMode, addedCount: Int) {
+        let nextMode = playerEngine.queue.cycleShuffleMode()
+        guard nextMode == .smart else {
+            return (nextMode, 0)
+        }
+        guard let seedTrack = playerEngine.currentTrack else {
+            return (.smart, 0)
+        }
+
+        let recommendations = await smartShuffleTracks(
+            seedTrack: seedTrack,
+            excluding: [seedTrack.id],
+            limit: 40
+        )
+        // Guard against rapid taps or track switches while the DB read was running.
+        guard playerEngine.queue.shuffleMode == .smart,
+              playerEngine.currentTrack?.id == seedTrack.id else {
+            return (playerEngine.queue.shuffleMode, 0)
+        }
+        playerEngine.queue.applySmartShuffleTracks(recommendations)
+        return (.smart, recommendations.count)
     }
 
     /// Inserts a track immediately after the currently playing track.

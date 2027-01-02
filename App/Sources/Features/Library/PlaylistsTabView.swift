@@ -570,9 +570,8 @@ public struct PlaylistsTabView: View {
             showToast("「\(playlist.name)」內尚未加入歌曲")
             return
         }
-        let ordered = shuffle ? tracks.shuffled() : tracks
-        env.playerEngine.queue.setShuffled(shuffle)
-        await env.play(tracks: ordered, startIndex: 0)
+        let startIndex = shuffle ? Int.random(in: 0..<tracks.count) : 0
+        await env.play(tracks: tracks, startIndex: startIndex, shuffleMode: shuffle ? .queue : .off)
         showToast(shuffle ? "隨機播放「\(playlist.name)」" : "正在播放「\(playlist.name)」")
     }
 
@@ -638,6 +637,7 @@ public struct PlaylistDetailView: View {
     @State private var isShowingAddTracks = false
     @State private var isShowingEditSheet = false
     @State private var isShowingDeleteAlert = false
+    @State private var editMode: EditMode = .inactive
     @State private var shareItem: ManagedPlaylistShareItem?
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
@@ -697,6 +697,7 @@ public struct PlaylistDetailView: View {
                                         showAlbumInSubtitle: true,
                                         isCurrentlyPlaying: env.playerEngine.currentTrack?.id == track.id,
                                         onTap: {
+                                            guard editMode != .active else { return }
                                             Task { await env.play(tracks: tracks, startIndex: index) }
                                         },
                                         onToggleFavorite: {
@@ -725,11 +726,13 @@ public struct PlaylistDetailView: View {
                                         }
                                     }
                                 }
+                                .onMove(perform: moveTracks)
                             }
                         }
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .environment(\.editMode, $editMode)
                     .refreshable {
                         await reload()
                     }
@@ -745,12 +748,35 @@ public struct PlaylistDetailView: View {
         .navigationTitle(playlist.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if tracks.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(editMode == .active ? "完成" : "排序") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            editMode = (editMode == .active) ? .inactive : .active
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
                         isShowingAddTracks = true
                     } label: {
                         Label("新增歌曲", systemImage: "plus")
+                    }
+
+                    if tracks.count > 1 {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                editMode = (editMode == .active) ? .inactive : .active
+                            }
+                        } label: {
+                            Label(
+                                editMode == .active ? "完成排序" : "調整歌曲順序",
+                                systemImage: "arrow.up.arrow.down"
+                            )
+                        }
                     }
 
                     Button {
@@ -889,8 +915,7 @@ public struct PlaylistDetailView: View {
             HStack(spacing: 10) {
                 Button {
                     guard !tracks.isEmpty else { return }
-                    env.playerEngine.queue.setShuffled(false)
-                    Task { await env.play(tracks: tracks, startIndex: 0) }
+                    Task { await env.play(tracks: tracks, startIndex: 0, shuffleMode: .off) }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "play.fill")
@@ -913,8 +938,8 @@ public struct PlaylistDetailView: View {
 
                 Button {
                     guard !tracks.isEmpty else { return }
-                    env.playerEngine.queue.setShuffled(true)
-                    Task { await env.play(tracks: tracks.shuffled(), startIndex: 0) }
+                    let startIndex = Int.random(in: 0..<tracks.count)
+                    Task { await env.play(tracks: tracks, startIndex: startIndex, shuffleMode: .queue) }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "shuffle")
@@ -986,6 +1011,21 @@ public struct PlaylistDetailView: View {
             showToast("已從「\(playlist.name)」移除")
         } catch {
             showToast("移除失敗：\(error.localizedDescription)")
+        }
+    }
+
+    private func moveTracks(from source: IndexSet, to destination: Int) {
+        let previousTracks = tracks
+        tracks.move(fromOffsets: source, toOffset: destination)
+        let orderedIDs = tracks.map(\.id)
+        Task {
+            do {
+                try await env.reorderTracks(inPlaylist: playlistID, orderedTrackIDs: orderedIDs)
+                showToast("已更新歌曲順序")
+            } catch {
+                tracks = previousTracks
+                showToast("更新順序失敗：\(error.localizedDescription)")
+            }
         }
     }
 

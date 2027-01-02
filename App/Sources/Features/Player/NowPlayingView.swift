@@ -80,6 +80,8 @@ public struct NowPlayingView: View {
     @State private var sleepTimer = SleepTimerController()
     @State private var resolvedLyrics: ParsedLyrics?
     @State private var isResolvingLyrics = false
+    @State private var shuffleFeedbackMessage: String?
+    @State private var shuffleFeedbackTask: Task<Void, Never>?
 
     private static let speedSteps: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
@@ -187,6 +189,16 @@ public struct NowPlayingView: View {
 
                         transportControls(playSize: playButtonSize)
 
+                        if let shuffleFeedbackMessage {
+                            Text(shuffleFeedbackMessage)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(warmPalette.surfacePill.swiftUIColor)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(warmPalette.inkPrimary.swiftUIColor.opacity(0.92), in: Capsule())
+                                .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                        }
+
                         bottomIconRow(for: track)
                             .padding(.top, isCompactHeight ? 6 : 12)
                             .padding(.bottom, isCompactHeight ? 18 : 34)
@@ -216,6 +228,9 @@ public struct NowPlayingView: View {
         }
         .onChange(of: engine.currentTrack?.id) { oldID, newID in
             sleepTimer.handleTrackDidChange(oldID: oldID, newID: newID, engine: engine)
+        }
+        .onDisappear {
+            shuffleFeedbackTask?.cancel()
         }
         .sheet(isPresented: $isShowingQueueSheet) {
             QueueSheet(
@@ -834,17 +849,41 @@ public struct NowPlayingView: View {
 
     private func bottomIconRow(for track: Track) -> some View {
         HStack(spacing: 0) {
-            // 1. Shuffle
+            // 1. Shuffle (off -> queue -> smart -> off)
             Button {
-                engine.queue.toggleShuffle()
+                handleCycleShuffle()
             } label: {
-                bottomIconLabel(
-                    systemName: "shuffle",
-                    isActive: engine.queue.isShuffled,
-                    badge: nil
+                let shuffleMode = engine.queue.shuffleMode
+                let isActive = shuffleMode != .off
+                Group {
+                    if shuffleMode == .smart {
+                        HStack(spacing: 1) {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 15, weight: .semibold))
+                            Image(systemName: "sparkle")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .offset(y: -4)
+                        }
+                        .padding(.horizontal, 5)
+                    } else {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 18, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(
+                    isActive
+                        ? warmPalette.surfacePill.swiftUIColor
+                        : warmPalette.inkPrimary.swiftUIColor
                 )
+                .frame(minWidth: shuffleMode == .smart ? 40 : 34, minHeight: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isActive ? warmPalette.inkPrimary.swiftUIColor : Color.clear)
+                )
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .accessibilityLabel(engine.queue.isShuffled ? "關閉隨機播放" : "開啟隨機播放")
+            .accessibilityLabel(shuffleAccessibilityLabel(for: engine.queue.shuffleMode))
 
             // 2. Favorite Heart
             Button {
@@ -942,6 +981,53 @@ public struct NowPlayingView: View {
     }
 
     // MARK: - Actions & Async Loaders
+
+    private func shuffleAccessibilityLabel(for mode: ShuffleMode) -> String {
+        switch mode {
+        case .off: return "隨機播放：關閉"
+        case .queue: return "隨機播放：目前佇列"
+        case .smart: return "智慧隨機播放：依類似曲風或歌手"
+        }
+    }
+
+    private func handleCycleShuffle() {
+        Task {
+            let result: (mode: ShuffleMode, addedCount: Int)
+            if let env {
+                result = await env.cycleShuffleModeWithSmartRecommendation()
+            } else {
+                let next = engine.queue.cycleShuffleMode()
+                result = (next, 0)
+            }
+
+            let message: String
+            switch result.mode {
+            case .off:
+                message = "已關閉隨機播放"
+            case .queue:
+                message = "隨機播放：目前佇列"
+            case .smart:
+                message = result.addedCount > 0
+                    ? "智慧隨機播放：依類似曲風與歌手推薦（\(result.addedCount) 首）"
+                    : "智慧隨機播放：依類似曲風與歌手"
+            }
+            showShuffleFeedback(message)
+        }
+    }
+
+    private func showShuffleFeedback(_ message: String) {
+        shuffleFeedbackTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            shuffleFeedbackMessage = message
+        }
+        shuffleFeedbackTask = Task {
+            try? await Task.sleep(for: .seconds(2.0))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                shuffleFeedbackMessage = nil
+            }
+        }
+    }
 
     private func handleToggleFavorite(for track: Track) {
         let next = !isFavorite(for: track)

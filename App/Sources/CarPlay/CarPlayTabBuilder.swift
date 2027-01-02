@@ -1083,11 +1083,12 @@ public final class CarPlayTabBuilder: NSObject, CPTabBarTemplateDelegate {
 
     private func startPlayback(tracks: [Track], startIndex: Int, shuffle: Bool?) async {
         guard let playerEngine, !tracks.isEmpty else { return }
-        if let shuffle {
-            playerEngine.queue.setShuffled(shuffle)
-        }
         let clampedStart = min(max(0, startIndex), tracks.count - 1)
-        await playerEngine.play(tracks: tracks, startIndex: clampedStart)
+        playerEngine.queue.setQueue(tracks, startIndex: clampedStart, resetPlaybackModes: true)
+        if shuffle == true {
+            playerEngine.queue.setShuffleMode(.queue)
+        }
+        await playerEngine.play(tracks: nil, startIndex: 0)
         nowPlayingBridge?.syncPlaybackModesNow()
 
         if case .error(let message) = playerEngine.playbackState {
