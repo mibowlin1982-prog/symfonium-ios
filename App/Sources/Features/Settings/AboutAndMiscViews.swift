@@ -21,7 +21,7 @@ public struct CarPlaySettingsView: View {
                     Image(systemName: "car.fill")
                         .font(.title3)
                         .foregroundStyle(SettingsPalette.primaryAccent)
-                    Text("Olein Player 採用 Apple CarPlay 音訊範本。側載版本預設不含 CarPlay 權限，需使用啟用 CarPlay Entitlement 之描述檔建置。")
+                    Text("完整 CarPlay 分頁（首頁、專輯、播放清單、歌手、歌曲、離線快取）與播放控制（隨機、重複、最愛、待播清單）需使用含 com.apple.developer.carplay-audio 權限的描述檔簽署。若僅使用免費 Apple ID 側載，車機只會顯示系統基本播放列。")
                         .font(.footnote)
                         .foregroundStyle(SettingsPalette.primaryText)
                 }
@@ -32,11 +32,11 @@ public struct CarPlaySettingsView: View {
                     in: RoundedRectangle(cornerRadius: 22, style: .continuous)
                 )
 
-                SettingsCardSection("車機分頁") {
-                    SettingsToggleRow(icon: "house", title: "首頁推薦", isOn: $showHome, isFirst: true)
-                    SettingsToggleRow(icon: "square.stack", title: "媒體庫", isOn: $showLibrary)
+                SettingsCardSection("車機分頁", footer: "重新連接 CarPlay 後生效。若所有分頁皆關閉，系統會保留「首頁」分頁。") {
+                    SettingsToggleRow(icon: "house", title: "首頁（快速存取與最近播放）", isOn: $showHome, isFirst: true)
+                    SettingsToggleRow(icon: "square.stack", title: "媒體庫（專輯、歌手、歌曲）", isOn: $showLibrary)
                     SettingsToggleRow(icon: "music.note.list", title: "播放清單", isOn: $showPlaylists)
-                    SettingsToggleRow(icon: "arrow.down.circle", title: "離線音樂", isOn: $showOffline, isLast: true)
+                    SettingsToggleRow(icon: "arrow.down.circle", title: "首頁內顯示離線快取", isOn: $showOffline, isLast: true)
                 }
 
                 SettingsCardSection("連線行為") {

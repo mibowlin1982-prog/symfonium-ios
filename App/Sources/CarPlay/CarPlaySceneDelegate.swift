@@ -52,6 +52,10 @@ public final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationScene
         self.interfaceController = interfaceController
 
         let deps = CarPlayDependencies.shared
+        AppLogger.shared.info(
+            "CarPlay",
+            "Scene connected (maxTabs=\(CPTabBarTemplate.maximumTabCount), maxItems=\(CPListTemplate.maximumItemCount), maxSections=\(CPListTemplate.maximumSectionCount), hasDB=\(deps.database != nil), hasEngine=\(deps.playerEngine != nil))"
+        )
         let artworkCache = deps.artworkCache ?? ArtworkCache()
         let offlineCacheManager = deps.offlineCacheManager ?? OfflineCacheManager()
 
@@ -85,6 +89,7 @@ public final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationScene
         _ templateApplicationScene: CPTemplateApplicationScene,
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
+        AppLogger.shared.info("CarPlay", "Scene disconnected")
         nowPlayingBridge?.detach()
         nowPlayingBridge = nil
         tabBuilder = nil

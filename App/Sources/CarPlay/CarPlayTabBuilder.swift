@@ -48,57 +48,99 @@ public final class CarPlayTabBuilder: NSObject, CPTabBarTemplateDelegate {
         super.init()
     }
 
-    // MARK: - Root Tab Bar (Respecting `maximumTabCount`)
+    private static func boolSetting(_ key: String, defaultValue: Bool = true) -> Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: key) != nil else { return defaultValue }
+        return defaults.bool(forKey: key)
+    }
+
+    // MARK: - Root Tab Bar (Respecting `maximumTabCount` & User Settings)
 
     /// Creates the Spotify-style root `CPTabBarTemplate`.
     public func buildRootTabBar(interfaceController: CPInterfaceController) -> CPTabBarTemplate {
         self.interfaceController = interfaceController
 
         let maxTabs = max(1, CPTabBarTemplate.maximumTabCount)
+        let showHome = Self.boolSetting("olien.carplay.showHome")
+        let showLibrary = Self.boolSetting("olien.carplay.showLibrary")
+        let showPlaylists = Self.boolSetting("olien.carplay.showPlaylists")
 
         let home = CPListTemplate(title: "首頁", sections: [])
         home.tabTitle = "首頁"
         home.tabImage = UIImage(systemName: "house.fill")
         home.emptyViewTitleVariants = ["尚無最近播放"]
         home.emptyViewSubtitleVariants = ["開始播放音樂後會顯示於此"]
-        self.homeTemplate = home
 
         let albums = CPListTemplate(title: "專輯", sections: [])
         albums.tabTitle = "專輯"
         albums.tabImage = UIImage(systemName: "square.stack.fill")
         albums.emptyViewTitleVariants = ["尚無專輯"]
         albums.emptyViewSubtitleVariants = ["完成音樂庫掃描後會顯示於此"]
-        self.albumsTemplate = albums
 
         let playlists = CPListTemplate(title: "播放清單", sections: [])
         playlists.tabTitle = "播放清單"
         playlists.tabImage = UIImage(systemName: "music.note.list")
         playlists.emptyViewTitleVariants = ["尚無播放清單"]
         playlists.emptyViewSubtitleVariants = ["請在 iPhone 的 Olein Player 建立播放清單"]
-        self.playlistsTemplate = playlists
 
         let artists = CPListTemplate(title: "歌手", sections: [])
         artists.tabTitle = "歌手"
         artists.tabImage = UIImage(systemName: "music.mic")
         artists.emptyViewTitleVariants = ["尚無歌手"]
         artists.emptyViewSubtitleVariants = ["完成音樂庫掃描後會顯示於此"]
-        self.artistsTemplate = artists
 
-        var tabs: [CPTemplate] = [home, albums, playlists, artists]
+        let songs = CPListTemplate(title: "歌曲", sections: [])
+        songs.tabTitle = "歌曲"
+        songs.tabImage = UIImage(systemName: "music.note")
+        songs.emptyViewTitleVariants = ["尚無歌曲"]
+        songs.emptyViewSubtitleVariants = ["完成音樂庫掃描後會顯示於此"]
 
-        if maxTabs >= 5 {
-            let songs = CPListTemplate(title: "歌曲", sections: [])
-            songs.tabTitle = "歌曲"
-            songs.tabImage = UIImage(systemName: "music.note")
-            songs.emptyViewTitleVariants = ["尚無歌曲"]
-            songs.emptyViewSubtitleVariants = ["完成音樂庫掃描後會顯示於此"]
-            self.songsTemplate = songs
-            tabs.append(songs)
-        } else {
-            self.songsTemplate = nil
+        var tabs: [CPTemplate] = []
+        var tabNames: [String] = []
+        self.homeTemplate = nil
+        self.albumsTemplate = nil
+        self.playlistsTemplate = nil
+        self.artistsTemplate = nil
+        self.songsTemplate = nil
+
+        if showHome {
+            self.homeTemplate = home
+            tabs.append(home)
+            tabNames.append("首頁")
+        }
+        if showLibrary {
+            self.albumsTemplate = albums
+            tabs.append(albums)
+            tabNames.append("專輯")
+        }
+        if showPlaylists {
+            self.playlistsTemplate = playlists
+            tabs.append(playlists)
+            tabNames.append("播放清單")
+        }
+        if showLibrary {
+            self.artistsTemplate = artists
+            tabs.append(artists)
+            tabNames.append("歌手")
+            if tabs.count < maxTabs {
+                self.songsTemplate = songs
+                tabs.append(songs)
+                tabNames.append("歌曲")
+            }
         }
 
-        let tabBar = CPTabBarTemplate(templates: Array(tabs.prefix(maxTabs)))
+        // Ensure CPTabBarTemplate always has at least one tab even if all toggles are off.
+        if tabs.isEmpty {
+            self.homeTemplate = home
+            tabs.append(home)
+            tabNames.append("首頁")
+        }
+
+        let visibleTabs = Array(tabs.prefix(maxTabs))
+        let visibleNames = Array(tabNames.prefix(maxTabs))
+        AppLogger.shared.info("CarPlay", "Built root tab bar: [\(visibleNames.joined(separator: ", "))] (maxTabs=\(maxTabs))")
+
+        let tabBar = CPTabBarTemplate(templates: visibleTabs)
         tabBar.delegate = self
         return tabBar
     }
@@ -261,20 +303,22 @@ public final class CarPlayTabBuilder: NSObject, CPTabBarTemplateDelegate {
             }
             quickItems.append(shuffleAllItem)
 
-            // 4. 離線快取 (always accessible even on 4-tab head units)
-            let offlineItem = CPListItem(
-                text: "離線快取",
-                detailText: offlineCount > 0 ? "\(offlineCount) 首已快取" : "無網路時可播放已快取歌曲"
-            )
-            offlineItem.setImage(UIImage(systemName: "arrow.down.circle.fill"))
-            offlineItem.accessoryType = .disclosureIndicator
-            offlineItem.handler = { [weak self] _, completion in
-                Task { @MainActor [weak self] in
-                    await self?.pushOfflineTracksList()
-                    completion()
+            // 4. 離線快取 (controlled by olien.carplay.showOffline, always accessible on 4-tab head units)
+            if Self.boolSetting("olien.carplay.showOffline") {
+                let offlineItem = CPListItem(
+                    text: "離線快取",
+                    detailText: offlineCount > 0 ? "\(offlineCount) 首已快取" : "無網路時可播放已快取歌曲"
+                )
+                offlineItem.setImage(UIImage(systemName: "arrow.down.circle.fill"))
+                offlineItem.accessoryType = .disclosureIndicator
+                offlineItem.handler = { [weak self] _, completion in
+                    Task { @MainActor [weak self] in
+                        await self?.pushOfflineTracksList()
+                        completion()
+                    }
                 }
+                quickItems.append(offlineItem)
             }
-            quickItems.append(offlineItem)
 
             // 5. 待播清單
             let queueCount = playerEngine?.queue.count ?? 0
