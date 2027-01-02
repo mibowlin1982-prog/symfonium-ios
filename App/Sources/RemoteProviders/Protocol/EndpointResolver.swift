@@ -144,7 +144,7 @@ public actor EndpointResolver {
         }
         let nwHost = NWEndpoint.Host(host)
         let connection = NWConnection(host: nwHost, port: nwPort, using: .tcp)
-        let queue = DispatchQueue(label: "com.symfonium.ios.endpoint-probe")
+        let queue = DispatchQueue(label: "com.olein.ios.endpoint-probe")
 
         return await withCheckedContinuation { continuation in
             let settled = OSAllocatedUnfairLock(initialState: false)

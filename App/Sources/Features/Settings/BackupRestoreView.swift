@@ -49,7 +49,7 @@ public enum BackupSettingValue: Sendable, Codable, Equatable {
 
 /// JSON document structure exported/imported by `BackupRestoreView`.
 /// Passwords and TLS pins are intentionally excluded for security.
-public struct OlienBackupPayload: Sendable, Codable {
+public struct OleinBackupPayload: Sendable, Codable {
     public let version: Int
     public let appName: String
     public let exportedAt: Date
@@ -72,7 +72,7 @@ public struct OlienBackupPayload: Sendable, Codable {
 }
 
 /// SwiftUI `FileDocument` wrapper for exporting/importing JSON backups.
-public struct OlienBackupDocument: FileDocument {
+public struct OleinBackupDocument: FileDocument {
     public static var readableContentTypes: [UTType] { [.json] }
     public var data: Data
 
@@ -93,12 +93,12 @@ public struct OlienBackupDocument: FileDocument {
 public struct BackupRestoreView: View {
     @Environment(AppEnvironment.self) private var env
 
-    @State private var exportDocument: OlienBackupDocument?
+    @State private var exportDocument: OleinBackupDocument?
     @State private var exportFileURL: URL?
     @State private var showExporter = false
     @State private var showImporter = false
 
-    @State private var pendingImport: OlienBackupPayload?
+    @State private var pendingImport: OleinBackupPayload?
     @State private var showImportConfirm = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
@@ -282,7 +282,7 @@ public struct BackupRestoreView: View {
             return copy
         }
 
-        let payload = OlienBackupPayload(
+        let payload = OleinBackupPayload(
             servers: sanitizedServers,
             settings: settingsMap
         )
@@ -303,7 +303,7 @@ public struct BackupRestoreView: View {
             errorMessage = "無法產生備份 JSON。"
             return
         }
-        exportDocument = OlienBackupDocument(data: data)
+        exportDocument = OleinBackupDocument(data: data)
         showExporter = true
     }
 
@@ -337,7 +337,7 @@ public struct BackupRestoreView: View {
                 let data = try Data(contentsOf: url)
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
-                let payload = try decoder.decode(OlienBackupPayload.self, from: data)
+                let payload = try decoder.decode(OleinBackupPayload.self, from: data)
                 pendingImport = payload
                 showImportConfirm = true
             } catch {
@@ -346,7 +346,7 @@ public struct BackupRestoreView: View {
         }
     }
 
-    private func applyImport(_ payload: OlienBackupPayload, replaceExistingServers: Bool) async {
+    private func applyImport(_ payload: OleinBackupPayload, replaceExistingServers: Bool) async {
         isWorking = true
         defer {
             isWorking = false

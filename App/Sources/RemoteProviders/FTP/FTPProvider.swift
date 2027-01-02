@@ -319,7 +319,7 @@ public actor FTPConnectionLimiter {
 
 private final class NWFTPDataChannel: FTPDataChannel, @unchecked Sendable {
     private let connection: NWConnection
-    private let queue = DispatchQueue(label: "com.symfonium.ios.ftp-data")
+    private let queue = DispatchQueue(label: "com.olein.ios.ftp-data")
 
     init(connection: NWConnection) {
         self.connection = connection
@@ -371,7 +371,7 @@ private final class NWFTPDataChannel: FTPDataChannel, @unchecked Sendable {
 private actor NWFTPClientSession: FTPClientSession {
     private var controlConnection: NWConnection?
     private var receiveBuffer = Data()
-    private let queue = DispatchQueue(label: "com.symfonium.ios.ftp-control")
+    private let queue = DispatchQueue(label: "com.olein.ios.ftp-control")
 
     func connect(host: String, port: Int, useTLS: Bool, timeout: TimeInterval) async throws -> FTPReply {
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
@@ -558,7 +558,7 @@ public actor FTPProvider: RemoteMediaProvider {
     private let limiter: FTPConnectionLimiter
     private let sessionFactory: FTPClientSessionFactory
     private let stateHandler: RemoteConnectionStateHandler?
-    private let logger = Logger(subsystem: "com.symfonium.ios", category: "FTPProvider")
+    private let logger = Logger(subsystem: "com.olein.ios", category: "FTPProvider")
 
     private var cachedEndpoint: ResolvedEndpoint?
 

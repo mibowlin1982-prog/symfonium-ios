@@ -102,7 +102,7 @@ public struct BatchAddToPlaylistSheet: View {
                 .padding(.top, 12)
                 .padding(.bottom, 32)
             }
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
             .navigationTitle("加入播放清單")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -125,7 +125,7 @@ public struct BatchAddToPlaylistSheet: View {
                 artworkHash: target.artworkHash ?? target.tracks.first.map { env.effectiveArtworkHash(for: $0) },
                 fallbackTitle: target.title,
                 size: .grid300,
-                cornerRadius: OlienRadius.small
+                cornerRadius: OleinRadius.small
             )
             .frame(width: 52, height: 52)
 
@@ -151,7 +151,7 @@ public struct BatchAddToPlaylistSheet: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(OlienPalette.surface, in: RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+        .background(OleinPalette.surface, in: RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous))
     }
 
     // MARK: - Create New Playlist
@@ -161,7 +161,7 @@ public struct BatchAddToPlaylistSheet: View {
             HStack(spacing: 8) {
                 Image(systemName: "plus.circle.fill")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(OlienPalette.primaryAccent)
+                    .foregroundStyle(OleinPalette.primaryAccent)
                 Text("建立新播放清單")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.primary)
@@ -173,19 +173,19 @@ public struct BatchAddToPlaylistSheet: View {
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
-                    .background(OlienPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OlienRadius.tile, style: .continuous))
+                    .background(OleinPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OleinRadius.tile, style: .continuous))
 
                 TextField("描述（選填）", text: $newDescription)
                     .font(.subheadline)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(OlienPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OlienRadius.tile, style: .continuous))
+                    .background(OleinPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OleinRadius.tile, style: .continuous))
             }
 
             if let errorMessage {
                 Text(errorMessage)
                     .font(.caption)
-                    .foregroundStyle(OlienPalette.semanticNegative)
+                    .foregroundStyle(OleinPalette.semanticNegative)
             }
 
             Button {
@@ -197,13 +197,13 @@ public struct BatchAddToPlaylistSheet: View {
                     Text("建立並加入全部（\(target.tracks.count) 首）")
                         .font(.subheadline.weight(.bold))
                 }
-                .foregroundStyle(OlienPalette.quickActionForeground)
+                .foregroundStyle(OleinPalette.quickActionForeground)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
                 .background(
                     canCreate
-                        ? OlienPalette.quickActionFill
-                        : OlienPalette.quickActionFill.opacity(0.42),
+                        ? OleinPalette.quickActionFill
+                        : OleinPalette.quickActionFill.opacity(0.42),
                     in: Capsule()
                 )
             }
@@ -211,7 +211,7 @@ public struct BatchAddToPlaylistSheet: View {
             .disabled(!canCreate)
         }
         .padding(14)
-        .background(OlienPalette.surface, in: RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+        .background(OleinPalette.surface, in: RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous))
     }
 
     // MARK: - Existing Playlists
@@ -235,11 +235,11 @@ public struct BatchAddToPlaylistSheet: View {
                 HStack {
                     Spacer()
                     ProgressView()
-                        .tint(OlienPalette.primaryAccent)
+                        .tint(OleinPalette.primaryAccent)
                         .padding(.vertical, 24)
                     Spacer()
                 }
-                .background(OlienPalette.surface, in: RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+                .background(OleinPalette.surface, in: RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous))
             } else if playlists.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "music.note.list")
@@ -254,7 +254,7 @@ public struct BatchAddToPlaylistSheet: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 24)
-                .background(OlienPalette.surface, in: RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+                .background(OleinPalette.surface, in: RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous))
             } else {
                 VStack(spacing: 8) {
                     ForEach(playlists) { playlist in
@@ -263,12 +263,12 @@ public struct BatchAddToPlaylistSheet: View {
                         } label: {
                             HStack(spacing: 12) {
                                 ZStack {
-                                    RoundedRectangle(cornerRadius: OlienRadius.small, style: .continuous)
-                                        .fill(OlienPalette.surfaceElevated)
+                                    RoundedRectangle(cornerRadius: OleinRadius.small, style: .continuous)
+                                        .fill(OleinPalette.surfaceElevated)
                                         .frame(width: 44, height: 44)
                                     Image(systemName: "music.note.list")
                                         .font(.system(size: 17, weight: .semibold))
-                                        .foregroundStyle(OlienPalette.primaryAccent)
+                                        .foregroundStyle(OleinPalette.primaryAccent)
                                 }
 
                                 VStack(alignment: .leading, spacing: 2) {
@@ -286,10 +286,10 @@ public struct BatchAddToPlaylistSheet: View {
 
                                 Image(systemName: "plus.circle")
                                     .font(.system(size: 21, weight: .semibold))
-                                    .foregroundStyle(OlienPalette.primaryAccent)
+                                    .foregroundStyle(OleinPalette.primaryAccent)
                             }
                             .padding(12)
-                            .background(OlienPalette.surface, in: RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+                            .background(OleinPalette.surface, in: RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

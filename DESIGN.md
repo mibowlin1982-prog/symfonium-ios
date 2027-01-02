@@ -12,7 +12,7 @@
 
 Only two sources bring true chromatic energy into the app:
 1. **Singular Brand Accent (`#1ed760`)** — reserved strictly for play controls, active tab/chip states, primary CTAs, favorites, and progress indicators.
-2. **Optional Dynamic Artwork Tint** — allowed on the full-screen **Now Playing** screen (and subtle Mini-Player backdrop) via `SymfoniumThemeEngine`, smoothly cross-fading (`0.45s` easeInOut) into `#121212` while enforcing **WCAG AA (`>= 4.5:1`)** foreground contrast.
+2. **Optional Dynamic Artwork Tint** — allowed on the full-screen **Now Playing** screen (and subtle Mini-Player backdrop) via `OleinThemeEngine`, smoothly cross-fading (`0.45s` easeInOut) into `#121212` while enforcing **WCAG AA (`>= 4.5:1`)** foreground contrast.
 
 Geometry is unmistakably **pill-and-circle**: full capsules (`9999px` / `Capsule()`) for buttons, filter chips, and search bars; pure circles (`50%` / `Circle()`) for transport and play/pause buttons; and crisp **1:1 square non-cropped album covers** (`6pt–8pt` continuous corner radius).
 
@@ -23,7 +23,7 @@ While the in-app interface is near-black dark immersion, **Olein Player's AppIco
 - **Subject**: Minimalist centered panda head silhouette in matte charcoal ink (`#181818`) and clean off-white negative space, balanced generously inside iOS squircle safe margins (~16–20% padding around head/ears so iOS corner masking never clips the ears).
 - **Audio Cue (Optional Subtle Accent)**: Clean minimalist headphones or single geometric music cue in `#181818` with optional restrained `#1ed760` dot/trim accent (never neon glow or loud multi-color clutter).
 - **Technical Constraints**: `AppIcon.appiconset/icon-1024.png` MUST be **exact `1024×1024` RGB with NO alpha channel / NO transparency**, zero text inside the icon, and crisp legibility at 29pt–60pt SpringBoard sizes.
-- **Launch Alignment**: `LaunchLogo.imageset` matches the same minimalist panda head art cleanly across `@1x/@2x/@3x`. In-app fallback vector badge (`OlienPandaLogo` in `OlienDesignSystem.swift`) mirrors `#F6F2E9` cream + `#181818` ink + `#1ed760` accent.
+- **Launch Alignment**: `LaunchLogo.imageset` matches the same minimalist panda head art cleanly across `@1x/@2x/@3x`. In-app fallback vector badge (`OleinPandaLogo` in `OleinDesignSystem.swift`) mirrors `#F6F2E9` cream + `#181818` ink + `#1ed760` accent.
 
 **Key Characteristics:**
 - Near-black dark canvas (`#121212` → `#181818` → `#1f1f1f`) with zero visual clutter
@@ -38,10 +38,10 @@ While the in-app interface is near-black dark immersion, **Olein Player's AppIco
 
 ## 2. Color Palette & Roles
 
-Mapped centrally in `App/Sources/Features/Theme/OlienDesignSystem.swift` (`OlienPalette`) and `SymfoniumThemeEngine.swift`. Do not hardcode raw hex values in feature views.
+Mapped centrally in `App/Sources/Features/Theme/OleinDesignSystem.swift` (`OleinPalette`) and `OleinThemeEngine.swift`. Do not hardcode raw hex values in feature views.
 
 ### Primary Brand & Canvas
-| Role | Token (`OlienPalette`) | Dark Mode (Primary) | Light Mode Fallback | Usage |
+| Role | Token (`OleinPalette`) | Dark Mode (Primary) | Light Mode Fallback | Usage |
 |------|------------------------|---------------------|---------------------|-------|
 | Near Black Canvas | `background` | `#121212` (`rgb(18,18,18)`) | `#F6F6F6` | Deepest screen canvas (Level 0) |
 | Dark Surface | `surface` | `#181818` (`rgb(24,24,24)`) | `#EFEFEF` | Cards, list rows, grouped containers (Level 1) |
@@ -54,7 +54,7 @@ Mapped centrally in `App/Sources/Features/Theme/OlienDesignSystem.swift` (`Olien
 | Foreground on CTA | `quickActionForeground` | `#000000` (`10.9:1` AAA) | `#000000` (`8.1:1` AAA) | Text/icons inside green pills |
 
 ### Text & Ink
-| Role | Token (`OlienPalette`) | Dark Mode | Light Mode | Usage |
+| Role | Token (`OleinPalette`) | Dark Mode | Light Mode | Usage |
 |------|------------------------|-----------|------------|-------|
 | Primary Text | `textPrimary` | `#FFFFFF` | `#121212` | Titles, active nav, primary labels |
 | High Emphasis | — | `#FDFDFD` | `#000000` | Hero titles, time readouts |
@@ -62,7 +62,7 @@ Mapped centrally in `App/Sources/Features/Theme/OlienDesignSystem.swift` (`Olien
 | Secondary / Muted | `textSecondary` | `#B3B3B3` | `#595959` | Artist/album subtitles, inactive nav, durations |
 
 ### Navigation & Badges
-| Role | Token (`OlienPalette`) | Dark Mode | Light Mode | Usage |
+| Role | Token (`OleinPalette`) | Dark Mode | Light Mode | Usage |
 |------|------------------------|-----------|------------|-------|
 | Tab Bar Backdrop | `tabBarBackground` | `#121212` (`96%`) | `#FAFAFA` (`98%`) | Bottom 5-tab bar |
 | Selected Tab Pill | `tabSelectedPill` | `#272727` | `#E3F5EA` | Capsule highlight behind active tab |
@@ -72,7 +72,7 @@ Mapped centrally in `App/Sources/Features/Theme/OlienDesignSystem.swift` (`Olien
 | Mini-Player Fallback | `miniPlayerFallbackTint` | `#252525` | `#EFEFEF` | Floating pill backdrop before artwork loads |
 
 ### Semantic & Borders
-| Role | Token (`OlienPalette`) | Hex | Usage |
+| Role | Token (`OleinPalette`) | Hex | Usage |
 |------|------------------------|-----|-------|
 | Negative / Settings Accent | `settingsAccent` / `semanticNegative` | `#F3727F` (light: `#D94B43`) | Errors, destructive actions, NAS failure, Settings icon |
 | Warning | `semanticWarning` | `#FFA42B` | HDD hibernation / retrying NAS, QuickConnect warning |
@@ -132,8 +132,8 @@ On iOS, Olein Player uses **SF Pro / SF Pro Display** via `Font.system(...)` (ma
 - **Circular Play / Pause Button**: `Circle()` (`50%`), `#1ED760` fill + `#000000` glyph for primary Now Playing / hero play; `#1F1F1F` fill + `#FFFFFF` glyph for compact card overlays. Sizes: `36pt` (card overlay), `44pt` (Mini-Player), `64pt` (Now Playing primary).
 
 ### Cards & Album Artwork
-- **Standard Surface Card**: `#181818` background (`#252525` when elevated), continuous corner radius `8pt` (`OlienRadius.card`), zero heavy wireframe border.
-- **Album / Playlist Artwork**: **Strict `1:1` square aspect ratio, NEVER cropped** (`.aspectRatio(1, contentMode: .fit)`), continuous corner radius `6pt` (`OlienRadius.small`) for compact list thumbnails or `8pt` (`OlienRadius.tile`) for grid cards and hero covers. Subtle fallback placeholder (`#252525` + centered SF Symbol).
+- **Standard Surface Card**: `#181818` background (`#252525` when elevated), continuous corner radius `8pt` (`OleinRadius.card`), zero heavy wireframe border.
+- **Album / Playlist Artwork**: **Strict `1:1` square aspect ratio, NEVER cropped** (`.aspectRatio(1, contentMode: .fit)`), continuous corner radius `6pt` (`OleinRadius.small`) for compact list thumbnails or `8pt` (`OleinRadius.tile`) for grid cards and hero covers. Subtle fallback placeholder (`#252525` + centered SF Symbol).
 
 ### Inputs & Search Pills
 - **Search Pill**: `#1F1F1F` background, `#FFFFFF` text, `#B3B3B3` placeholder, `Capsule()` / `500pt` radius, height `42–44pt`, leading magnifying glass icon + trailing clear button. Subtle inset stroke `1pt` `#4D4D4D` (`#7C7C7C` on focus).
@@ -144,7 +144,7 @@ On iOS, Olein Player uses **SF Pro / SF Pro Display** via `Font.system(...)` (ma
 - **Floating Mini-Player Bar**: Elevated directly above the tab bar with `8pt` horizontal inset, continuous rounded pill (`14pt–16pt` or capsule ends), `#181818` / subtle artwork-tinted dark surface, `1:1` mini cover (`44×44pt`), track/artist stack, play/pause + favorite circular controls, hairline `#1ED760` bottom progress bar, and heavy shadow (`rgba(0,0,0,0.50)`, blur `24pt`, y `8pt`). Supports left/right swipe to skip and tap/drag to expand.
 
 ### Now Playing & Sheets
-- **Now Playing Screen**: Full-screen modal using `SymfoniumThemeEngine` artwork-derived gradient blending smoothly down into `#121212`. Displays large non-cropped `1:1` artwork, audio quality pill (`FLAC • 24-bit / 96 kHz • 2840 kbps`), scrubbing bar with monospaced timers, Shuffle / Prev / Circular Play / Next / Repeat controls, and bottom action row (Add to Playlist, Lyrics, Queue, EQ/DSP, AirPlay, Chromecast).
+- **Now Playing Screen**: Full-screen modal using `OleinThemeEngine` artwork-derived gradient blending smoothly down into `#121212`. Displays large non-cropped `1:1` artwork, audio quality pill (`FLAC • 24-bit / 96 kHz • 2840 kbps`), scrubbing bar with monospaced timers, Shuffle / Prev / Circular Play / Next / Repeat controls, and bottom action row (Add to Playlist, Lyrics, Queue, EQ/DSP, AirPlay, Chromecast).
 - **AppIcon & LaunchLogo**: Minimalist cream (`#F6F2E9`) background + centered charcoal (`#181818`) panda head with safe squircle padding. Zero alpha channel in `icon-1024.png`.
 
 ---
@@ -163,7 +163,7 @@ On iOS, Olein Player uses **SF Pro / SF Pro Display** via `Font.system(...)` (ma
 ### Whitespace Philosophy (Dark Compression)
 - Prioritize **scannable music density** over airy marketing whitespace. Dark backgrounds naturally separate content blocks through tonal shifts (`#121212` → `#181818` → `#1F1F1F`), reducing the need for wide margins or divider lines.
 
-### Border Radius Scale (`OlienRadius`)
+### Border Radius Scale (`OleinRadius`)
 | Token | Value | Use |
 |-------|-------|-----|
 | `minimal` | `2pt` | Explicit tags, tiny quality badges |
@@ -212,7 +212,7 @@ On iOS, Olein Player uses **SF Pro / SF Pro Display** via `Font.system(...)` (ma
 - Don't expose raw filenames when valid metadata tags exist (except in Direct Folder Browser).
 - Don't display lyrics or complex multi-step chrome on CarPlay templates (strictly `<= 3` levels deep).
 - Don't revert to sky-blue Material-3 accents or put neon glow/text inside the AppIcon.
-- Don't hardcode hex colors inside individual SwiftUI views when `OlienPalette` provides the token.
+- Don't hardcode hex colors inside individual SwiftUI views when `OleinPalette` provides the token.
 
 ---
 
@@ -236,28 +236,28 @@ On iOS, Olein Player uses **SF Pro / SF Pro Display** via `Font.system(...)` (ma
 ## 9. Agent Prompt Guide
 
 ### Quick Color Reference
-- Canvas: `#121212` (`OlienPalette.background`)
-- Card / Row: `#181818` (`OlienPalette.surface`)
-- Interactive Pill: `#1F1F1F` (`OlienPalette.pillContainer`)
-- Elevated Card: `#252525` (`OlienPalette.surfaceElevated`)
-- Primary Text: `#FFFFFF` (`OlienPalette.textPrimary`)
-- Secondary Text: `#B3B3B3` (`OlienPalette.textSecondary`)
-- Brand Accent: `#1ED760` (`OlienPalette.primaryAccent` / `quickActionFill`)
-- On-Green Ink: `#000000` (`OlienPalette.quickActionForeground`)
-- Error / Settings: `#F3727F` (`OlienPalette.settingsAccent`)
-- Warning: `#FFA42B` (`OlienPalette.semanticWarning`)
-- AppIcon Cream: `#F6F2E9` (`OlienPalette.iconCreamBackground`)
+- Canvas: `#121212` (`OleinPalette.background`)
+- Card / Row: `#181818` (`OleinPalette.surface`)
+- Interactive Pill: `#1F1F1F` (`OleinPalette.pillContainer`)
+- Elevated Card: `#252525` (`OleinPalette.surfaceElevated`)
+- Primary Text: `#FFFFFF` (`OleinPalette.textPrimary`)
+- Secondary Text: `#B3B3B3` (`OleinPalette.textSecondary`)
+- Brand Accent: `#1ED760` (`OleinPalette.primaryAccent` / `quickActionFill`)
+- On-Green Ink: `#000000` (`OleinPalette.quickActionForeground`)
+- Error / Settings: `#F3727F` (`OleinPalette.settingsAccent`)
+- Warning: `#FFA42B` (`OleinPalette.semanticWarning`)
+- AppIcon Cream: `#F6F2E9` (`OleinPalette.iconCreamBackground`)
 
 ### Example SwiftUI Component Prompts
-- **Dark Album Card**: "`OlienPalette.surface` (`#181818`) background, `OlienRadius.card` (`8pt`) continuous corner radius, `1:1` non-cropped artwork with `OlienRadius.small` (`6pt`). Title `.subheadline.bold()` in `OlienPalette.textPrimary`, subtitle `.caption` in `OlienPalette.textSecondary`. No harsh border."
-- **Primary Play / Shuffle Pill**: "`OlienPalette.quickActionFill` (`#1ED760`) `Capsule()`, foreground `OlienPalette.quickActionForeground` (`#000000`), `.subheadline.bold()`, horizontal padding `20pt`, min height `44pt`."
-- **Filter Chip (Inactive / Active)**: "Inactive: `OlienPalette.surface` (`#181818`) capsule, `#FFFFFF` text. Active: `OlienPalette.quickActionFill` (`#1ED760`) capsule, `#000000` bold text."
+- **Dark Album Card**: "`OleinPalette.surface` (`#181818`) background, `OleinRadius.card` (`8pt`) continuous corner radius, `1:1` non-cropped artwork with `OleinRadius.small` (`6pt`). Title `.subheadline.bold()` in `OleinPalette.textPrimary`, subtitle `.caption` in `OleinPalette.textSecondary`. No harsh border."
+- **Primary Play / Shuffle Pill**: "`OleinPalette.quickActionFill` (`#1ED760`) `Capsule()`, foreground `OleinPalette.quickActionForeground` (`#000000`), `.subheadline.bold()`, horizontal padding `20pt`, min height `44pt`."
+- **Filter Chip (Inactive / Active)**: "Inactive: `OleinPalette.surface` (`#181818`) capsule, `#FFFFFF` text. Active: `OleinPalette.quickActionFill` (`#1ED760`) capsule, `#000000` bold text."
 - **Circular Play Button**: "`Circle()` filled with `#1ED760`, `#000000` SF Symbol `play.fill`, `44×44pt` minimum tap target (`64×64pt` on Now Playing)."
 - **Floating Mini-Player**: "`#181818` (or subtle artwork-tinted dark) container, `14pt` continuous radius, `1:1` `44×44pt` album cover, `.subheadline.bold()` title + `.caption` artist, circular play/pause + favorite icon, hairline `#1ED760` progress bar, heavy shadow `Color.black.opacity(0.50)` radius `16` y `6`."
 
 ### AppIcon & Branding Checklist (for `@branding-r2`)
 1. Exact product name everywhere in UI/metadata: **`Olein Player`** (`O-l-e-i-n`).
-2. Keep `PRODUCT_BUNDLE_IDENTIFIER` unchanged (`com.olien.player`) so updates preserve the local library database & Keychain credentials.
+2. Keep `PRODUCT_BUNDLE_IDENTIFIER` unchanged (`com.olein.player`) so updates preserve the local library database & Keychain credentials.
 3. AppIcon canvas: flat warm off-white **`#F6F2E9`**, centered minimalist panda head in **`#181818`**, clean safe margin inside iOS squircle mask, no text, no neon/clutter.
 4. Export `icon-1024.png` as **1024×1024 RGB (no alpha channel / no transparency)** + matching `LaunchLogo` assets.
 

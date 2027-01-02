@@ -1,13 +1,13 @@
-# Olien Player — Round 2 Swarm Rules (READ FIRST)
+# Olein Player — Round 2 Swarm Rules (READ FIRST)
 
-Project root: `C:\Users\jimmy.cc.lin\.gemini\antigravity\scratch\symfonium-ios` (also read `AGENTS.md`, `.agents/skills/*/SKILL.md`).
-GitHub: `mibowlin1982-prog/symfonium-ios` (main). CI = `.github/workflows/build-ipa.yml` on macos-latest. **There is NO Swift compiler on this Windows host**; CI is the only compiler. Only `@ci-integrator` pushes to GitHub / triggers CI. Authors just edit local files and post `[done]` to `@ci-integrator`.
+Project root: `C:\Users\jimmy.cc.lin\.gemini\antigravity\scratch\olein-ios` (also read `AGENTS.md`, `.agents/skills/*/SKILL.md`).
+GitHub: `mibowlin1982-prog/olein-ios` (main). CI = `.github/workflows/build-ipa.yml` on macos-latest. **There is NO Swift compiler on this Windows host**; CI is the only compiler. Only `@ci-integrator` pushes to GitHub / triggers CI. Authors just edit local files and post `[done]` to `@ci-integrator`.
 
 ## User's 4 reported problems (this round)
 1. Screen ratio/resolution wrong on the user's **iPhone 17 Pro** (402x874 pt, 1206x2622 px, Dynamic Island, safe-area top ~62pt / bottom ~34pt). Root cause is almost certainly a missing launch-screen config (app runs letterboxed in legacy mode). All UI must be safe-area aware and adapt to 402pt width (no hard-coded 375/390 widths; use GeometryReader/relative sizing).
 2. **Music cannot play.** Must work end to end: add WebDAV server (user's real case: host `111.185.72.10`, port `5006` HTTPS, Synology self-signed cert, folder `music`) -> scan -> library shows albums -> tap -> audio plays (also lock screen/background).
-3. UI far too simple. Must follow the user's 12 Symfonium screenshots (below).
-4. App renamed **Olien Player** (display name, home-screen name, in-app texts, IPA name). App icon: cartoon panda.
+3. UI far too simple. Must follow the user's 12 Olein screenshots (below).
+4. App renamed **Olein Player** (display name, home-screen name, in-app texts, IPA name). App icon: cartoon panda.
 
 ## Screenshots (view them with read_file; folder `C:\Users\jimmy.cc.lin\.gemini\antigravity\brain\ed601c0e-3522-497f-96fe-652beba41075\.user_uploaded\`)
 - `media_1798677220713_71874336.jpg` WebDAV source edit form (display name, IP/hostname, port, 媒體庫 folder list with 音樂/有聲書 chip, 新增資料夾)
@@ -27,7 +27,7 @@ File `App/Sources/Features/Environment/AppEnvironment.swift`:
 @MainActor @Observable public final class AppEnvironment {
   public let database: AppDatabase
   public let playerEngine: AudioPlayerEngine
-  public let themeEngine: SymfoniumThemeEngine
+  public let themeEngine: OleinThemeEngine
   public private(set) var servers: [ServerProfile]
   public private(set) var scanStates: [UUID: ScanState]     // enum ScanState { idle, scanning(done:Int,total:Int?), finished(added:Int), failed(String) }
   public func saveServer(_ p: ServerProfile, credentials: ServerCredentials?) async throws   // persists DB + Keychain, then triggers scan
@@ -42,7 +42,7 @@ Injected with `.environment(env)` at the root; views use `@Environment(AppEnviro
 
 ## File ownership (never edit files you do not own; ask the owner on the board)
 - `@branding-icon`: `project.yml`, `App/Resources/Info.plist`, `App/Resources/Assets.xcassets/**`, `.github/workflows/build-ipa.yml`, `Package.swift` (only if needed), strings for app name.
-- `@playback-wiring`: `App/Sources/SymfoniumApp.swift`, `App/Sources/Features/Environment/**`, `App/Sources/AudioEngine/**`, `App/Sources/RemoteProviders/**`, `App/Sources/Indexer/**`, `App/Sources/Core/**`, `App/Sources/Casting/**`, existing tests under `App/Tests/**` it breaks.
+- `@playback-wiring`: `App/Sources/OleinApp.swift`, `App/Sources/Features/Environment/**`, `App/Sources/AudioEngine/**`, `App/Sources/RemoteProviders/**`, `App/Sources/Indexer/**`, `App/Sources/Core/**`, `App/Sources/Casting/**`, existing tests under `App/Tests/**` it breaks.
 - `@shell-home`: `App/Sources/Features/RootTabView.swift`, `App/Sources/Features/Home/**`, `App/Sources/Features/Theme/**`, new `App/Sources/Features/Components/**` (shared components: TopActionBar, AlbumCard, SectionHeader, MiniPlayerBar host).
 - `@library-views`: `App/Sources/Features/Library/**` (Albums/Artists/Songs/Queue tabs, album & artist detail, FolderBrowser, Search, FilterChips).
 - `@now-playing`: `App/Sources/Features/Player/**` (NowPlayingView, MiniPlayerBar, QueueSheet, LyricsView, EQSheet, SleepTimer).
@@ -52,9 +52,9 @@ Injected with `.environment(env)` at the root; views use `@Environment(AppEnviro
 ## Swift 6 / CI pitfalls already hit in this project (avoid them!)
 - Strict concurrency (swift-tools 6.0): never capture a mutable `var` in `@Sendable`/`withLock`/`Task.detached` closures — copy to a `let` first. No `await` inside `??` autoclosures. Non-Sendable types (UnsafePointer, DispatchWorkItem, GCK*) need wrappers / `nonisolated(unsafe)`.
 - `deinit` of `@MainActor` classes can't touch main-actor state; mark such props `nonisolated(unsafe)`.
-- SPM target names must not equal Apple frameworks (our CarPlay target is `SymfoniumCarPlay`).
+- SPM target names must not equal Apple frameworks (our CarPlay target is `OleinCarPlay`).
 - `Keychain` is unavailable in unsigned xctest (-34018): tests must use `ServerCredentialStoring` test doubles.
-- Package tests run via `xcodebuild test -scheme SymfoniumPlayer-Package`; the app via XcodeGen `project.yml` (scheme `SymfoniumIOS`). Every new file must be inside an existing SPM target path (`App/Sources/<Target>`) or `App/Sources/SymfoniumApp.swift`.
+- Package tests run via `xcodebuild test -scheme OleinPlayer-Package`; the app via XcodeGen `project.yml` (scheme `OleinIOS`). Every new file must be inside an existing SPM target path (`App/Sources/<Target>`) or `App/Sources/OleinApp.swift`.
 - Unit tests under `App/Tests/*` must compile; update/delete tests broken by your refactors.
 - Use only APIs that exist on iOS 18 SDK / Xcode 26. Prefer `@Observable`, `NavigationStack`, `TabView`, `.safeAreaInset`. No third-party UI libs.
 - Keep each file < ~600 lines; split views into small structs to keep CI compile time sane.

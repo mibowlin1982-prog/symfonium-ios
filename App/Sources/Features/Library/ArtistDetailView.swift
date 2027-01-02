@@ -63,7 +63,7 @@ public struct ArtistDetailView: View {
                 }
                 .padding(.bottom, 118)
             }
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
 
             if let toastMessage {
                 LibraryToastBanner(message: toastMessage)
@@ -133,7 +133,7 @@ public struct ArtistDetailView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(OlienPalette.primaryAccent, in: Capsule())
+                        .background(OleinPalette.primaryAccent, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(tracks.isEmpty)
@@ -143,9 +143,9 @@ public struct ArtistDetailView: View {
                 } label: {
                     Label("隨機播放", systemImage: "shuffle")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OlienPalette.quickActionForeground)
+                        .foregroundStyle(OleinPalette.quickActionForeground)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(OlienPalette.quickActionFill, in: Capsule())
+                        .background(OleinPalette.quickActionFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(tracks.isEmpty)
@@ -203,9 +203,9 @@ public struct ArtistDetailView: View {
                                     if album.hasFavoriteTrack {
                                         Image(systemName: "heart.fill")
                                             .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(OlienPalette.favoriteTint)
+                                            .foregroundStyle(OleinPalette.favoriteTint)
                                             .frame(width: 24, height: 24)
-                                            .background(Circle().fill(OlienPalette.playBadgeBackground))
+                                            .background(Circle().fill(OleinPalette.playBadgeBackground))
                                             .padding(6)
                                     }
                                 }

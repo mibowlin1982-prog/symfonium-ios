@@ -379,7 +379,7 @@ public actor CastLocalStreamProxy {
     private let artworkCache: ArtworkCache?
     private let providerResolver: @Sendable (UUID) async -> (any RemoteMediaProvider)?
     private let interfaceAddressProvider: @Sendable () -> String?
-    private let networkQueue = DispatchQueue(label: "com.symfonium.castproxy.network", qos: .userInitiated)
+    private let networkQueue = DispatchQueue(label: "com.olein.castproxy.network", qos: .userInitiated)
 
     private var listener: NWListener?
     private var pendingStartTask: Task<CastProxyEndpoint, Error>?

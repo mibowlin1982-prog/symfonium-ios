@@ -232,7 +232,7 @@ public struct FolderBrowserView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(OlienPalette.quickActionFill.opacity(0.6))
+                    .background(OleinPalette.quickActionFill.opacity(0.6))
                 }
 
                 directoryContent(vm)
@@ -241,7 +241,7 @@ public struct FolderBrowserView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(OlienPalette.background.ignoresSafeArea())
+        .background(OleinPalette.background.ignoresSafeArea())
         .navigationTitle("資料夾瀏覽")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -299,9 +299,9 @@ public struct FolderBrowserView: View {
                             .font(.subheadline.weight(.medium))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .foregroundStyle(isSelected ? OlienPalette.quickActionForeground : .primary)
+                            .foregroundStyle(isSelected ? OleinPalette.quickActionForeground : .primary)
                             .background(
-                                isSelected ? OlienPalette.quickActionFill : OlienPalette.surface,
+                                isSelected ? OleinPalette.quickActionFill : OleinPalette.surface,
                                 in: Capsule()
                             )
                     }
@@ -394,7 +394,7 @@ public struct FolderBrowserView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "folder.fill")
                         .font(.title3)
-                        .foregroundStyle(OlienPalette.primaryAccent)
+                        .foregroundStyle(OleinPalette.primaryAccent)
                     Text(entry.name)
                         .font(.body)
                         .foregroundStyle(.primary)
@@ -443,7 +443,7 @@ public struct FolderBrowserView: View {
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(OlienPalette.surface, in: Capsule())
+                                .background(OleinPalette.surface, in: Capsule())
                         }
                     }
                 }

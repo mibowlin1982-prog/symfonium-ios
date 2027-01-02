@@ -8,7 +8,7 @@ import UIKit
 /// foreground contrast with `0.45s` easeInOut cross-fades for Olein Player.
 @MainActor
 @Observable
-public final class SymfoniumThemeEngine {
+public final class OleinThemeEngine {
     public static let transitionDuration: TimeInterval = 0.45
 
     private static let nearBlackCanvas = Color(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 18.0 / 255.0)

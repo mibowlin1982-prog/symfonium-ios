@@ -56,7 +56,7 @@ public final class EqualizerProcessor {
     public private(set) var customPresets: [EqualizerPreset] = []
 
     private let userDefaults: UserDefaults
-    private let presetsStorageKey = "symfonium.eq.customPresets.v1"
+    private let presetsStorageKey = "olein.eq.customPresets.v1"
 
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults

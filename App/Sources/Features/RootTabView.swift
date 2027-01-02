@@ -5,7 +5,7 @@ import Foundation
 import Indexer
 import SwiftUI
 
-/// Primary 5-tab navigation matching Olein Player / Symfonium layout.
+/// Primary 5-tab navigation matching Olein Player / Olein layout.
 public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
     case home
     case albums
@@ -37,7 +37,7 @@ public enum RootTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
 }
 
 /// Root application shell for Olein Player.
-/// Implements the 5-tab Symfonium pill-highlighted bottom bar, floating `MiniPlayerBar`
+/// Implements the 5-tab Olein pill-highlighted bottom bar, floating `MiniPlayerBar`
 /// above the tab bar, full-screen `NowPlayingView`, and shared Cast / Search / Settings sheets.
 public struct RootTabView: View {
     @Environment(AppEnvironment.self) private var env
@@ -66,7 +66,7 @@ public struct RootTabView: View {
 
     public var body: some View {
         ZStack {
-            OlienPalette.background.ignoresSafeArea()
+            OleinPalette.background.ignoresSafeArea()
 
             activeTabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -255,7 +255,7 @@ public struct RootTabView: View {
             .padding(.top, 8)
             .padding(.bottom, 6)
             .background(
-                OlienPalette.tabBarBackground
+                OleinPalette.tabBarBackground
                     .overlay(alignment: .top) {
                         Rectangle()
                             .fill(Color.primary.opacity(0.06))
@@ -278,13 +278,13 @@ public struct RootTabView: View {
             ZStack {
                 if isSelected {
                     Capsule(style: .continuous)
-                        .fill(OlienPalette.tabSelectedPill)
+                        .fill(OleinPalette.tabSelectedPill)
                         .frame(width: 54, height: 34)
                 }
 
                 Image(systemName: tab.systemImage(selected: isSelected))
                     .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? OlienPalette.tabSelectedForeground : Color.primary.opacity(0.68))
+                    .foregroundStyle(isSelected ? OleinPalette.tabSelectedForeground : Color.primary.opacity(0.68))
                     .symbolRenderingMode(.monochrome)
             }
             .frame(maxWidth: .infinity)

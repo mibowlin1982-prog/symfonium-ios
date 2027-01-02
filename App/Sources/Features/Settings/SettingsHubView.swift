@@ -190,7 +190,7 @@ public struct SettingsHubView: View {
                         .buttonStyle(.plain)
 
                         NavigationLink {
-                            AboutOlienView()
+                            AboutOleinView()
                         } label: {
                             SettingsNavRowLabel(
                                 icon: "info.circle",

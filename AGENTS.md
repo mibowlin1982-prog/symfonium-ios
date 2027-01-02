@@ -1,11 +1,11 @@
-# AGENTS.md — Symfonium-Style iOS Music Player (WebDAV / SMB / FTP + CarPlay & Chromecast)
+# AGENTS.md — Olein-Style iOS Music Player (WebDAV / SMB / FTP + CarPlay & Chromecast)
 
 ## 1. Project Mission & Product Positioning
 
-Build a native iOS lossless music player in **Swift 6 + SwiftUI** inspired by **Symfonium (Android)**, designed for personal NAS (**primary target: Synology DS223 running DSM 7.x**) and remote file-server streaming with a local-first library experience, plus **CarPlay** and **Chromecast** support.
+Build a native iOS lossless music player in **Swift 6 + SwiftUI** inspired by **Olein (Android)**, designed for personal NAS (**primary target: Synology DS223 running DSM 7.x**) and remote file-server streaming with a local-first library experience, plus **CarPlay** and **Chromecast** support.
 
 ### Core Requirements
-1. **Symfonium-Inspired UX & Playback**:
+1. **Olein-Inspired UX & Playback**:
    - Adaptive dynamic theming derived from the currently playing album artwork.
    - Customizable Now Playing screen (compact/expanded controls, audio format/bitrate/sample-rate pill, quick toggles for EQ/DSP, Lyrics, Queue, Favorite, AirPlay, Chromecast).
    - Persistent gesture-enabled Mini-Player (swipe left/right to skip, tap/drag to expand).
@@ -73,7 +73,7 @@ App/
       Scanner/           # IncrementalLibraryScanner (with Synology ignore rules)
       Metadata/          # HeaderOnlyTagReader (ID3v2, FLAC/Vorbis, MP4), ArtworkCache, LRCParser
     Features/
-      Theme/             # ArtworkColorExtractor, SymfoniumThemeEngine
+      Theme/             # ArtworkColorExtractor, OleinThemeEngine
       Home/              # Customizable Home Dashboard
       Library/           # Albums, Artists, Folders, Search, FilterChips
       Player/            # NowPlayingView, MiniPlayerBar, QueueSheet, LyricsView, EQSheet
@@ -115,7 +115,7 @@ App/
    - NEVER set global `NSAllowsArbitraryLoads = true` in `Info.plist`; use `NSAllowsLocalNetworking = true` for LAN SMB/WebDAV/FTP/Chromecast and explicit per-host SHA-256 certificate pinning if the user opts to trust a self-signed DSM certificate on port `5006`.
 7. **Audio Thread Safety**:
    - Never allocate memory, acquire Swift actors, or perform network I/O on the Core Audio render thread. Use lock-free or pre-allocated ring buffers between network prefetch tasks and audio decoding.
-8. **Symfonium UI Fidelity**:
+8. **Olein UI Fidelity**:
    - Never display raw filenames when valid metadata tags exist (except in Folder Browser mode).
    - Always display audio quality metadata cleanly (e.g., `FLAC • 24-bit / 96 kHz • 2840 kbps`).
    - Support dark mode natively with album-art-derived gradient backdrops that maintain WCAG AA (`>= 4.5:1`) text contrast.
@@ -133,5 +133,5 @@ Execute strictly one phase per Antigravity conversation to keep context sharp:
 - **Phase 2 — Remote File Providers (WebDAV, SMB, FTP for Synology DS223)**: Implement `RemoteMediaProvider`, `EndpointResolver` (LAN/DDNS auto-fallback), WebDAV (`5005/5006` + `PROPFIND` + `Range`), SMB (`AMSMB2`), FTP (`21`/`PASV`/`REST`), and Server Management UI with Synology preset & connection diagnostics. (Invoke `/remote-protocol-adapter`)
 - **Phase 3 — Lossless Audio Engine & Streaming Cache**: Build `BufferedRemoteInputSource`, `AVAudioEngine` / `SFBAudioEngine` playback, true gapless transitions, 10-band EQ, ReplayGain, and Lock Screen / AirPlay 2 controls. (Invoke `/lossless-audio-engine`)
 - **Phase 4 — Library Indexer, Artwork & Lyrics**: Implement header-only remote tag extraction, Synology `@eaDir`/`#recycle` exclusions, embedded + folder artwork caching (`cover.jpg`/`folder.jpg`), `.lrc` synced lyrics parser, and Smart Playlists. (Invoke `/library-indexer-cache`)
-- **Phase 5 — Symfonium-Style UI**: Build adaptive color theming, customizable Now Playing screen, swipe Mini-Player, Queue/Lyrics/EQ sheets, and Filterable Library/Folder views. (Invoke `/symfonium-ui-system`)
+- **Phase 5 — Olein-Style UI**: Build adaptive color theming, customizable Now Playing screen, swipe Mini-Player, Queue/Lyrics/EQ sheets, and Filterable Library/Folder views. (Invoke `/olein-ui-system`)
 - **Phase 6 — Chromecast, CarPlay & Sideload/Release Pipeline**: Integrate Google Cast SDK + `CastLocalStreamProxy`, CarPlay Audio Scene (`CPTemplateApplicationSceneDelegate`), and GitHub Actions `.ipa` build workflow (Standard Sideload + CarPlay build schemes). (Invoke `/chromecast-local-proxy`, `/carplay-audio-scene`, and `/github-sideload-release`)

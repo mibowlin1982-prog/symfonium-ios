@@ -77,7 +77,7 @@ public struct ArtworkImageView: View {
         artworkHash: String?,
         fallbackTitle: String,
         size: ArtworkSize = .grid300,
-        cornerRadius: CGFloat = OlienRadius.tile,
+        cornerRadius: CGFloat = OleinRadius.tile,
         urlProvider: (@Sendable () async -> URL?)? = nil
     ) {
         self.artworkHash = artworkHash
@@ -217,7 +217,7 @@ public enum AlbumCardStyle: Sendable {
     case row
 }
 
-/// Shared Symfonium-style album card supporting compact grids, labeled carousels, and list rows.
+/// Shared Olein-style album card supporting compact grids, labeled carousels, and list rows.
 public struct AlbumCard: View {
     public let album: Album
     public var style: AlbumCardStyle
@@ -234,7 +234,7 @@ public struct AlbumCard: View {
         style: AlbumCardStyle = .standard,
         isFavorite: Bool = false,
         showPlayButton: Bool = true,
-        cornerRadius: CGFloat = OlienRadius.tile,
+        cornerRadius: CGFloat = OleinRadius.tile,
         rowTrailingPadding: CGFloat = 16,
         onTap: @escaping () -> Void,
         onPlay: (() -> Void)? = nil,
@@ -255,7 +255,7 @@ public struct AlbumCard: View {
         summary: AlbumSummary,
         style: AlbumCardStyle = .standard,
         showPlayButton: Bool = true,
-        cornerRadius: CGFloat = OlienRadius.tile,
+        cornerRadius: CGFloat = OleinRadius.tile,
         rowTrailingPadding: CGFloat = 16,
         onTap: @escaping () -> Void,
         onPlay: (() -> Void)? = nil,
@@ -319,7 +319,7 @@ public struct AlbumCard: View {
                     artworkHash: album.artworkHash,
                     fallbackTitle: album.title,
                     size: .grid300,
-                    cornerRadius: OlienRadius.small
+                    cornerRadius: OleinRadius.small
                 )
                 .frame(width: 52, height: 52)
 
@@ -375,9 +375,9 @@ public struct AlbumCard: View {
                         Spacer()
                         Image(systemName: "heart.fill")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(OlienPalette.favoriteTint)
+                            .foregroundStyle(OleinPalette.favoriteTint)
                             .frame(width: 26, height: 26)
-                            .background(Circle().fill(OlienPalette.playBadgeBackground))
+                            .background(Circle().fill(OleinPalette.playBadgeBackground))
                             .padding(badgePadding)
                     }
                     Spacer()
@@ -400,7 +400,7 @@ public struct AlbumCard: View {
                                 .foregroundStyle(Color.primary.opacity(0.85))
                                 .offset(x: 1)
                                 .frame(width: playSize, height: playSize)
-                                .background(Circle().fill(OlienPalette.playBadgeBackground))
+                                .background(Circle().fill(OleinPalette.playBadgeBackground))
                                 .shadow(color: Color.black.opacity(0.14), radius: 3, x: 0, y: 1)
                         }
                         .buttonStyle(.plain)
@@ -440,7 +440,7 @@ public struct ContinueListeningCard: View {
                     artworkHash: track.artworkHash,
                     fallbackTitle: track.albumTitle ?? track.title,
                     size: .grid300,
-                    cornerRadius: OlienRadius.small
+                    cornerRadius: OleinRadius.small
                 )
                 .frame(width: 72, height: 72)
 
@@ -450,7 +450,7 @@ public struct ContinueListeningCard: View {
                         .foregroundStyle(Color.primary.opacity(0.88))
                         .offset(x: 1)
                         .frame(width: 28, height: 28)
-                        .background(Circle().fill(OlienPalette.playBadgeBackground))
+                        .background(Circle().fill(OleinPalette.playBadgeBackground))
                 }
                 .buttonStyle(.plain)
                 .padding(5)
@@ -479,10 +479,10 @@ public struct ContinueListeningCard: View {
         }
         .padding(10)
         .background(
-            RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                .fill(OlienPalette.surface)
+            RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                .fill(OleinPalette.surface)
         )
-        .contentShape(RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous))
         .onTapGesture(perform: onTap)
     }
 }
@@ -518,7 +518,7 @@ public struct TrackListRow: View {
                 artworkHash: track.artworkHash,
                 fallbackTitle: track.albumTitle ?? track.title,
                 size: .grid300,
-                cornerRadius: OlienRadius.small
+                cornerRadius: OleinRadius.small
             )
             .frame(width: 52, height: 52)
 
@@ -542,7 +542,7 @@ public struct TrackListRow: View {
                     } label: {
                         Image(systemName: "heart.fill")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(OlienPalette.favoriteTint)
+                            .foregroundStyle(OleinPalette.favoriteTint)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消最愛")

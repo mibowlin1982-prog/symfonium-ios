@@ -3,7 +3,7 @@ import Core
 import Indexer
 import SwiftUI
 
-/// Primary `所有專輯` tab view matching the Symfonium screenshot layout.
+/// Primary `所有專輯` tab view matching the Olein screenshot layout.
 public struct AlbumsTabView: View {
     @Environment(AppEnvironment.self) private var env
 
@@ -113,7 +113,7 @@ public struct AlbumsTabView: View {
 
                     contentSection
                 }
-                .background(OlienPalette.background.ignoresSafeArea())
+                .background(OleinPalette.background.ignoresSafeArea())
 
                 if let toastMessage {
                     LibraryToastBanner(message: toastMessage)
@@ -188,7 +188,7 @@ public struct AlbumsTabView: View {
 
             toolIconButton(
                 systemImage: "line.3.horizontal.decrease",
-                tint: hasActiveFilter ? OlienPalette.primaryAccent : .secondary,
+                tint: hasActiveFilter ? OleinPalette.primaryAccent : .secondary,
                 label: "篩選"
             ) {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -208,7 +208,7 @@ public struct AlbumsTabView: View {
 
             toolIconButton(
                 systemImage: isMultiSelecting ? "checklist.checked" : "checklist",
-                tint: isMultiSelecting ? OlienPalette.primaryAccent : .secondary,
+                tint: isMultiSelecting ? OleinPalette.primaryAccent : .secondary,
                 label: "多選"
             ) {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -298,9 +298,9 @@ public struct AlbumsTabView: View {
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .foregroundStyle(active ? OlienPalette.quickActionForeground : .primary)
+                        .foregroundStyle(active ? OleinPalette.quickActionForeground : .primary)
                         .background(
-                            active ? OlienPalette.quickActionFill : OlienPalette.surface,
+                            active ? OleinPalette.quickActionFill : OleinPalette.surface,
                             in: Capsule()
                         )
                     }
@@ -316,7 +316,7 @@ public struct AlbumsTabView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .foregroundStyle(.secondary)
-                            .background(OlienPalette.surface, in: Capsule())
+                            .background(OleinPalette.surface, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -405,15 +405,15 @@ public struct AlbumsTabView: View {
                 if isMultiSelecting {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(isSelected ? OlienPalette.primaryAccent : .white)
+                        .foregroundStyle(isSelected ? OleinPalette.primaryAccent : .white)
                         .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
                         .padding(6)
                 } else if album.hasFavoriteTrack {
                     Image(systemName: "heart.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(OlienPalette.favoriteTint)
+                        .foregroundStyle(OleinPalette.favoriteTint)
                         .frame(width: 24, height: 24)
-                        .background(Circle().fill(OlienPalette.playBadgeBackground))
+                        .background(Circle().fill(OleinPalette.playBadgeBackground))
                         .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
                         .padding(6)
                 }
@@ -421,7 +421,7 @@ public struct AlbumsTabView: View {
             .overlay {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(OlienPalette.primaryAccent, lineWidth: 2.5)
+                        .strokeBorder(OleinPalette.primaryAccent, lineWidth: 2.5)
                 }
             }
 
@@ -472,7 +472,7 @@ public struct AlbumsTabView: View {
             if isMultiSelecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20))
-                    .foregroundStyle(isSelected ? OlienPalette.primaryAccent : .secondary)
+                    .foregroundStyle(isSelected ? OleinPalette.primaryAccent : .secondary)
                     .frame(width: 24)
             }
 
@@ -480,7 +480,7 @@ public struct AlbumsTabView: View {
                 artworkHash: album.effectiveArtworkHash,
                 fallbackTitle: album.title,
                 size: .grid300,
-                cornerRadius: OlienRadius.small
+                cornerRadius: OleinRadius.small
             )
             .frame(width: 54, height: 54)
 
@@ -507,7 +507,7 @@ public struct AlbumsTabView: View {
             if album.hasFavoriteTrack {
                 Image(systemName: "heart.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(OlienPalette.favoriteTint)
+                    .foregroundStyle(OleinPalette.favoriteTint)
             }
 
             if !isMultiSelecting {
@@ -525,7 +525,7 @@ public struct AlbumsTabView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .background(isSelected ? OlienPalette.tabSelectedPill.opacity(0.55) : Color.clear)
+        .background(isSelected ? OleinPalette.tabSelectedPill.opacity(0.55) : Color.clear)
         .contentShape(Rectangle())
     }
 

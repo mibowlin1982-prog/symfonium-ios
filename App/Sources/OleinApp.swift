@@ -8,16 +8,16 @@ import Indexer
 import os
 import RemoteProviders
 import SwiftUI
-import SymfoniumCarPlay
+import OleinCarPlay
 
 /// Main SwiftUI application entry point for Olein Player.
 /// Wires `AppDatabase`, `KeychainStore`, `PerHostTLSTrustPolicy`, `AudioPlayerEngine`,
-/// `SymfoniumThemeEngine`, `AppEnvironment`, `CastSessionCoordinator`, `CarPlayDependencies`,
+/// `OleinThemeEngine`, `AppEnvironment`, `CastSessionCoordinator`, `CarPlayDependencies`,
 /// and `RootTabView`.
 @main
 @MainActor
-public struct SymfoniumApp: App {
-    private static let logger = Logger(subsystem: "com.olien.player", category: "SymfoniumApp")
+public struct OleinApp: App {
+    private static let logger = Logger(subsystem: "com.olein.player", category: "OleinApp")
 
     private let database: AppDatabase
     private let offlineCacheManager: OfflineCacheManager
@@ -26,7 +26,7 @@ public struct SymfoniumApp: App {
     private let tlsTrustPolicy: PerHostTLSTrustPolicy
 
     @State private var playerEngine: AudioPlayerEngine
-    @State private var themeEngine: SymfoniumThemeEngine
+    @State private var themeEngine: OleinThemeEngine
     @State private var environment: AppEnvironment
     @State private var castCoordinator: CastSessionCoordinator
 
@@ -34,7 +34,7 @@ public struct SymfoniumApp: App {
         AppLogger.shared.installCrashHandlers()
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        AppLogger.shared.info("SymfoniumApp", "Olein Player launched (v\(ver) build \(build))")
+        AppLogger.shared.info("OleinApp", "Olein Player launched (v\(ver) build \(build))")
 
         let database = Self.makeDatabase()
         let offlineCacheManager = OfflineCacheManager()
@@ -51,7 +51,7 @@ public struct SymfoniumApp: App {
             offlineCacheManager: offlineCacheManager,
             providerResolver: providerResolver
         )
-        let themeEngine = SymfoniumThemeEngine()
+        let themeEngine = OleinThemeEngine()
         let environment = AppEnvironment(
             database: database,
             playerEngine: playerEngine,
@@ -104,8 +104,8 @@ public struct SymfoniumApp: App {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dbPath = appSupport
-            .appendingPathComponent("Symfonium", isDirectory: true)
-            .appendingPathComponent("symfonium.sqlite", isDirectory: false)
+            .appendingPathComponent("Olein", isDirectory: true)
+            .appendingPathComponent("olein.sqlite", isDirectory: false)
             .path
 
         do {

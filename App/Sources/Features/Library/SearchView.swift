@@ -254,7 +254,7 @@ public struct SearchView: View {
                     )
                     resultsContent
                 }
-                .background(OlienPalette.background.ignoresSafeArea())
+                .background(OleinPalette.background.ignoresSafeArea())
 
                 if let toastMessage {
                     LibraryToastBanner(message: toastMessage)
@@ -266,7 +266,7 @@ public struct SearchView: View {
                 if let onDismiss {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("關閉", action: onDismiss)
-                            .foregroundStyle(OlienPalette.primaryAccent)
+                            .foregroundStyle(OleinPalette.primaryAccent)
                     }
                 }
             }
@@ -387,7 +387,7 @@ public struct SearchView: View {
                         }
                     }
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(OlienPalette.primaryAccent)
+                    .foregroundStyle(OleinPalette.primaryAccent)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)

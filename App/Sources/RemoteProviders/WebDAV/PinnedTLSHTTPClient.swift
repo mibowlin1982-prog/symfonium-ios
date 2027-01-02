@@ -51,7 +51,7 @@ enum PinnedTLSHTTPClient {
         }
 
         let certBox = OSAllocatedUnfairLock<String?>(initialState: nil)
-        let queue = DispatchQueue(label: "com.olien.player.tls-probe")
+        let queue = DispatchQueue(label: "com.olein.player.tls-probe")
         let tlsOptions = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(tlsOptions.securityProtocolOptions, .TLSv12)
         sec_protocol_options_set_verify_block(tlsOptions.securityProtocolOptions, { _, secTrust, complete in
@@ -524,7 +524,7 @@ enum PinnedTLSHTTPClient {
             throw RemoteProviderError.invalidURL("\(host):\(port)")
         }
 
-        let queue = DispatchQueue(label: "com.olien.player.pinned-webdav")
+        let queue = DispatchQueue(label: "com.olein.player.pinned-webdav")
         let certBox = OSAllocatedUnfairLock<String?>(initialState: nil)
         let tlsErrorBox = OSAllocatedUnfairLock<RemoteProviderError?>(initialState: nil)
         let allowSelfSigned = profile.allowSelfSignedForHost

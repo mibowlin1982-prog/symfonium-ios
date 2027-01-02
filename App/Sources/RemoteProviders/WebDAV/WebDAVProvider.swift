@@ -16,7 +16,7 @@ public actor WebDAVProvider: RemoteMediaProvider {
     private let session: URLSession
     private let sessionDelegate: WebDAVSessionDelegate?
     private let stateHandler: RemoteConnectionStateHandler?
-    private let logger = Logger(subsystem: "com.symfonium.ios", category: "WebDAVProvider")
+    private let logger = Logger(subsystem: "com.olein.ios", category: "WebDAVProvider")
 
     private var cachedEndpoint: ResolvedEndpoint?
     private var usePinnedTLSFallback = false

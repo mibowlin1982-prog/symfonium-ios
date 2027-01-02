@@ -117,7 +117,7 @@ public struct SongsTabView: View {
 
                     contentSection
                 }
-                .background(OlienPalette.background.ignoresSafeArea())
+                .background(OleinPalette.background.ignoresSafeArea())
 
                 if let toastMessage {
                     LibraryToastBanner(message: toastMessage)
@@ -202,7 +202,7 @@ public struct SongsTabView: View {
             } label: {
                 Image(systemName: "line.3.horizontal.decrease")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(hasActiveFilter ? OlienPalette.primaryAccent : .secondary)
+                    .foregroundStyle(hasActiveFilter ? OleinPalette.primaryAccent : .secondary)
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
@@ -219,7 +219,7 @@ public struct SongsTabView: View {
             } label: {
                 Image(systemName: isMultiSelecting ? "checklist.checked" : "checklist")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(isMultiSelecting ? OlienPalette.primaryAccent : .secondary)
+                    .foregroundStyle(isMultiSelecting ? OleinPalette.primaryAccent : .secondary)
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
@@ -304,9 +304,9 @@ public struct SongsTabView: View {
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .foregroundStyle(active ? OlienPalette.quickActionForeground : .primary)
+                        .foregroundStyle(active ? OleinPalette.quickActionForeground : .primary)
                         .background(
-                            active ? OlienPalette.quickActionFill : OlienPalette.surface,
+                            active ? OleinPalette.quickActionFill : OleinPalette.surface,
                             in: Capsule()
                         )
                     }
@@ -324,7 +324,7 @@ public struct SongsTabView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .foregroundStyle(.secondary)
-                            .background(OlienPalette.surface, in: Capsule())
+                            .background(OleinPalette.surface, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }

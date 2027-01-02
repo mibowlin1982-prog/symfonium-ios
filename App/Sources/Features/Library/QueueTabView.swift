@@ -88,7 +88,7 @@ public struct QueueTabView: View {
                     queueList
                 }
             }
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $isPresentingSearch) {
                 SearchView(onDismiss: { isPresentingSearch = false })
@@ -133,10 +133,10 @@ public struct QueueTabView: View {
             } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(queue.isShuffled ? OlienPalette.quickActionForeground : .secondary)
+                    .foregroundStyle(queue.isShuffled ? OleinPalette.quickActionForeground : .secondary)
                     .frame(width: 36, height: 36)
                     .background(
-                        Circle().fill(queue.isShuffled ? OlienPalette.quickActionFill : OlienPalette.surface)
+                        Circle().fill(queue.isShuffled ? OleinPalette.quickActionFill : OleinPalette.surface)
                     )
             }
             .buttonStyle(.plain)
@@ -147,10 +147,10 @@ public struct QueueTabView: View {
             } label: {
                 Image(systemName: repeatIconName)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(queue.repeatMode != .off ? OlienPalette.quickActionForeground : .secondary)
+                    .foregroundStyle(queue.repeatMode != .off ? OleinPalette.quickActionForeground : .secondary)
                     .frame(width: 36, height: 36)
                     .background(
-                        Circle().fill(queue.repeatMode != .off ? OlienPalette.quickActionFill : OlienPalette.surface)
+                        Circle().fill(queue.repeatMode != .off ? OleinPalette.quickActionFill : OleinPalette.surface)
                     )
             }
             .buttonStyle(.plain)
@@ -164,11 +164,11 @@ public struct QueueTabView: View {
                 } label: {
                     Text(editMode == .active ? "完成" : "排序")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(editMode == .active ? OlienPalette.quickActionForeground : .primary)
+                        .foregroundStyle(editMode == .active ? OleinPalette.quickActionForeground : .primary)
                         .padding(.horizontal, 12)
                         .frame(height: 36)
                         .background(
-                            Capsule().fill(editMode == .active ? OlienPalette.quickActionFill : OlienPalette.surface)
+                            Capsule().fill(editMode == .active ? OleinPalette.quickActionFill : OleinPalette.surface)
                         )
                 }
                 .buttonStyle(.plain)
@@ -178,9 +178,9 @@ public struct QueueTabView: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(OlienPalette.settingsAccent)
+                        .foregroundStyle(OleinPalette.settingsAccent)
                         .frame(width: 36, height: 36)
-                        .background(Circle().fill(OlienPalette.surface))
+                        .background(Circle().fill(OleinPalette.surface))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除佇列")
@@ -198,7 +198,7 @@ public struct QueueTabView: View {
                     .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                     .listRowBackground(
                         isCurrent
-                            ? OlienPalette.tabSelectedPill.opacity(0.65)
+                            ? OleinPalette.tabSelectedPill.opacity(0.65)
                             : Color.clear
                     )
                     .listRowSeparatorTint(Color.primary.opacity(0.08))
@@ -233,12 +233,12 @@ public struct QueueTabView: View {
                         artworkHash: env.effectiveArtworkHash(for: item.track),
                         fallbackTitle: item.track.albumTitle ?? item.track.title,
                         size: .grid300,
-                        cornerRadius: OlienRadius.small
+                        cornerRadius: OleinRadius.small
                     )
                     .frame(width: 48, height: 48)
 
                     if isCurrent {
-                        RoundedRectangle(cornerRadius: OlienRadius.small, style: .continuous)
+                        RoundedRectangle(cornerRadius: OleinRadius.small, style: .continuous)
                             .fill(Color.black.opacity(0.38))
                             .frame(width: 48, height: 48)
                         Image(systemName: "waveform")
@@ -251,7 +251,7 @@ public struct QueueTabView: View {
                     HStack(spacing: 6) {
                         Text(LibraryFormatters.safeTrackTitle(item.track))
                             .font(.body.weight(isCurrent ? .semibold : .medium))
-                            .foregroundStyle(isCurrent ? OlienPalette.primaryAccent : .primary)
+                            .foregroundStyle(isCurrent ? OleinPalette.primaryAccent : .primary)
                             .lineLimit(1)
 
                         if item.isUpNextInjected {
@@ -259,8 +259,8 @@ public struct QueueTabView: View {
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .foregroundStyle(OlienPalette.quickActionForeground)
-                                .background(OlienPalette.quickActionFill, in: Capsule())
+                                .foregroundStyle(OleinPalette.quickActionForeground)
+                                .background(OleinPalette.quickActionFill, in: Capsule())
                         }
                     }
 

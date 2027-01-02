@@ -807,8 +807,8 @@ public final class AudioPlayerEngine {
     private var activeArtworkImage: UIImage?
     private var loadGeneration: UInt64 = 0
     private var decodeCancelToken: DecodeCancelToken?
-    private let openQueue = DispatchQueue(label: "com.olien.player.audio.open", qos: .userInitiated)
-    private let decodeQueue = DispatchQueue(label: "com.olien.player.audio.decode", qos: .userInitiated)
+    private let openQueue = DispatchQueue(label: "com.olein.player.audio.open", qos: .userInitiated)
+    private let decodeQueue = DispatchQueue(label: "com.olein.player.audio.decode", qos: .userInitiated)
     private var progressTimer: Task<Void, Never>?
     private var seekOffsetSeconds: TimeInterval = 0
     private var trackStartPlayerSampleTime: AVAudioFramePosition = 0

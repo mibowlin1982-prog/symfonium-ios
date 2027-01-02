@@ -4,7 +4,7 @@ import Core
 import Indexer
 import UIKit
 
-/// Shared dependency container that `SymfoniumApp` populates on launch so
+/// Shared dependency container that `OleinApp` populates on launch so
 /// `CarPlaySceneDelegate` has immediate access to the live database, audio engine,
 /// offline cache, and artwork cache.
 @MainActor

@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// Soft, warm, artwork-derived light palette modeled after the Symfonium Now Playing
+/// Soft, warm, artwork-derived light palette modeled after the Olein Now Playing
 /// and floating Mini-Player surfaces, with guaranteed readable ink contrast.
 public struct PlayerWarmPalette: Sendable, Equatable {
     public let backgroundTop: RGBColor
@@ -47,7 +47,7 @@ public struct PlayerWarmPalette: Sendable, Equatable {
         self.miniPlayerAccent = miniPlayerAccent
     }
 
-    /// Warm cream/golden default matching the soft Symfonium light aesthetic.
+    /// Warm cream/golden default matching the soft Olein light aesthetic.
     public static let `default` = PlayerWarmPalette.fromBaseColor(
         RGBColor(red: 0.62, green: 0.50, blue: 0.22),
         miniTint: RGBColor(red: 0.78, green: 0.42, blue: 0.46)
@@ -159,9 +159,9 @@ public struct PlayerWarmPalette: Sendable, Equatable {
         }.value
     }
 
-    /// Fallback palette derived from `SymfoniumThemeEngine`'s extracted palette.
+    /// Fallback palette derived from `OleinThemeEngine`'s extracted palette.
     @MainActor
-    public static func fromThemeEngine(_ themeEngine: SymfoniumThemeEngine) -> PlayerWarmPalette {
+    public static func fromThemeEngine(_ themeEngine: OleinThemeEngine) -> PlayerWarmPalette {
         fromBaseColor(themeEngine.palette.surfaceAccent)
     }
 
@@ -229,7 +229,7 @@ public struct PlayerWarmPalette: Sendable, Equatable {
             avgColor = bestVibrant
         }
 
-        // Blend overall warmth with vibrant accent for an authentic Symfonium gradient feel.
+        // Blend overall warmth with vibrant accent for an authentic Olein gradient feel.
         let blendedBase = avgColor.blended(with: bestVibrant, amount: 0.42)
         let miniTint = bestVibrant.blended(with: RGBColor(red: 0.80, green: 0.48, blue: 0.52), amount: 0.28)
         return fromBaseColor(blendedBase, miniTint: miniTint)

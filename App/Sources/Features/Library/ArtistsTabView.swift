@@ -116,7 +116,7 @@ public struct ArtistsTabView: View {
 
                 contentSection
             }
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ArtistSummary.self) { artist in
                 ArtistDetailView(artist: artist)
@@ -184,7 +184,7 @@ public struct ArtistsTabView: View {
             } label: {
                 Image(systemName: "line.3.horizontal.decrease")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(hasActiveFilter ? OlienPalette.primaryAccent : .secondary)
+                    .foregroundStyle(hasActiveFilter ? OleinPalette.primaryAccent : .secondary)
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
@@ -264,7 +264,7 @@ public struct ArtistsTabView: View {
             .font(.subheadline)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(OlienPalette.surface, in: Capsule())
+            .background(OleinPalette.surface, in: Capsule())
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 8)

@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-/// Central GRDB.swift database coordinator for the Symfonium-style iOS player.
+/// Central GRDB.swift database coordinator for the Olein-style iOS player.
 /// Supports WAL-mode `DatabasePool` on device and in-memory `DatabaseQueue` for tests.
 public final class AppDatabase: Sendable {
     public let dbWriter: any DatabaseWriter

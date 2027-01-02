@@ -1,24 +1,24 @@
-name: SymfoniumIOS
+name: OleinIOS
 options:
-  bundleIdPrefix: com.olien
+  bundleIdPrefix: com.olein
   deploymentTarget:
     iOS: "18.0"
 packages:
-  SymfoniumPlayer:
+  OleinPlayer:
     path: .
 targets:
-  SymfoniumIOS:
+  OleinIOS:
     type: application
     platform: iOS
     sources:
-      - path: App/Sources/SymfoniumApp.swift
+      - path: App/Sources/OleinApp.swift
       - path: App/Resources/Assets.xcassets
     entitlements:
       path: App/Resources/App-Standard.entitlements
     settings:
       base:
         PRODUCT_NAME: OleinPlayer
-        PRODUCT_BUNDLE_IDENTIFIER: com.olien.player
+        PRODUCT_BUNDLE_IDENTIFIER: com.olein.player
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: "NO"
@@ -31,24 +31,24 @@ targets:
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
     dependencies:
-      - package: SymfoniumPlayer
+      - package: OleinPlayer
         product: Core
-      - package: SymfoniumPlayer
+      - package: OleinPlayer
         product: RemoteProviders
-      - package: SymfoniumPlayer
+      - package: OleinPlayer
         product: AudioEngine
-      - package: SymfoniumPlayer
+      - package: OleinPlayer
         product: Casting
-      - package: SymfoniumPlayer
-        product: SymfoniumCarPlay
-      - package: SymfoniumPlayer
+      - package: OleinPlayer
+        product: OleinCarPlay
+      - package: OleinPlayer
         product: Indexer
-      - package: SymfoniumPlayer
+      - package: OleinPlayer
         product: Features
 schemes:
-  SymfoniumIOS:
+  OleinIOS:
     build:
       targets:
-        SymfoniumIOS: all
+        OleinIOS: all
     archive:
       config: Release

@@ -155,7 +155,7 @@ public actor SMBProvider: RemoteMediaProvider {
     private let sessionFactory: SMBClientSessionFactory
     private let stateHandler: RemoteConnectionStateHandler?
     private let idleTimeoutSeconds: TimeInterval
-    private let logger = Logger(subsystem: "com.symfonium.ios", category: "SMBProvider")
+    private let logger = Logger(subsystem: "com.olein.ios", category: "SMBProvider")
 
     private var activeEndpoint: ResolvedEndpoint?
     private var activeSession: (any SMBClientSession)?

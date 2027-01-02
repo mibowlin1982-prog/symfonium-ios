@@ -151,7 +151,7 @@ public struct TopActionBarTitle: View {
     }
 }
 
-/// Shared floating top bar with a custom leading slot and the Symfonium-style rounded pill
+/// Shared floating top bar with a custom leading slot and the Olein-style rounded pill
 /// containing Filter, Cast, Search, and Settings actions.
 public struct TopActionBar<Leading: View>: View {
     @Environment(CastSessionCoordinator.self) private var castCoordinator: CastSessionCoordinator?
@@ -196,7 +196,7 @@ public struct TopActionBar<Leading: View>: View {
             HStack(spacing: 2) {
                 actionButton(
                     systemImage: isFilterActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
-                    tint: isFilterActive ? OlienPalette.primaryAccent : .primary,
+                    tint: isFilterActive ? OleinPalette.primaryAccent : .primary,
                     label: "篩選",
                     action: onFilter
                 )
@@ -206,8 +206,8 @@ public struct TopActionBar<Leading: View>: View {
                     GoogleCastIcon(isActive: effectiveCastConnected, size: 22)
                         .foregroundStyle(
                             onCast == nil
-                                ? (effectiveCastConnected ? OlienPalette.primaryAccent : Color.primary).opacity(0.45)
-                                : (effectiveCastConnected ? OlienPalette.primaryAccent : Color.primary)
+                                ? (effectiveCastConnected ? OleinPalette.primaryAccent : Color.primary).opacity(0.45)
+                                : (effectiveCastConnected ? OleinPalette.primaryAccent : Color.primary)
                         )
                         .frame(width: 40, height: 38)
                         .contentShape(Rectangle())
@@ -223,7 +223,7 @@ public struct TopActionBar<Leading: View>: View {
                 )
                 actionButton(
                     systemImage: "gearshape",
-                    tint: OlienPalette.settingsAccent,
+                    tint: OleinPalette.settingsAccent,
                     label: "設定",
                     action: onSettings
                 )
@@ -232,7 +232,7 @@ public struct TopActionBar<Leading: View>: View {
             .padding(.vertical, 4)
             .background(
                 Capsule(style: .continuous)
-                    .fill(OlienPalette.pillContainer)
+                    .fill(OleinPalette.pillContainer)
             )
             .overlay(
                 Capsule(style: .continuous)

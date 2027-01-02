@@ -6,7 +6,7 @@ public struct EQSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @Bindable public var engine: AudioPlayerEngine
-    public var themeEngine: SymfoniumThemeEngine
+    public var themeEngine: OleinThemeEngine
     public var warmPalette: PlayerWarmPalette?
 
     @State private var isShowingSavePresetAlert = false
@@ -14,7 +14,7 @@ public struct EQSheet: View {
 
     public init(
         engine: AudioPlayerEngine,
-        themeEngine: SymfoniumThemeEngine,
+        themeEngine: OleinThemeEngine,
         warmPalette: PlayerWarmPalette? = nil
     ) {
         self.engine = engine

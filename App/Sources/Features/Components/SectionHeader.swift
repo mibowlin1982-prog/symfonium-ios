@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Large bold section header with an optional trailing chevron matching Symfonium's Home layout.
+/// Large bold section header with an optional trailing chevron matching Olein's Home layout.
 public struct SectionHeader: View {
     public let title: String
     public var showChevron: Bool

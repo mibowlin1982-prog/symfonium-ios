@@ -19,7 +19,7 @@ public enum TLSTrustPolicyError: Error, Sendable, Equatable {
 public struct PerHostTLSTrustPolicy: Sendable {
     private let keychain: KeychainStore
 
-    public init(keychain: KeychainStore = KeychainStore(service: "com.symfonium.ios.tls-pins")) {
+    public init(keychain: KeychainStore = KeychainStore(service: "com.olein.ios.tls-pins")) {
         self.keychain = keychain
     }
 

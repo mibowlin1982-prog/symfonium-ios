@@ -89,7 +89,7 @@ public struct AlbumDetailView: View {
                 }
                 .padding(.bottom, 118)
             }
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
 
             if let toastMessage {
                 LibraryToastBanner(message: toastMessage)
@@ -239,7 +239,7 @@ public struct AlbumDetailView: View {
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                         }
-                        .foregroundStyle(OlienPalette.primaryAccent)
+                        .foregroundStyle(OleinPalette.primaryAccent)
                     }
                     .buttonStyle(.plain)
                 } else {
@@ -288,7 +288,7 @@ public struct AlbumDetailView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(OlienPalette.primaryAccent, in: Capsule())
+                        .background(OleinPalette.primaryAccent, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(tracks.isEmpty)
@@ -298,9 +298,9 @@ public struct AlbumDetailView: View {
                 } label: {
                     Label("隨機播放", systemImage: "shuffle")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OlienPalette.quickActionForeground)
+                        .foregroundStyle(OleinPalette.quickActionForeground)
                         .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(OlienPalette.quickActionFill, in: Capsule())
+                        .background(OleinPalette.quickActionFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(tracks.isEmpty)
@@ -320,7 +320,7 @@ public struct AlbumDetailView: View {
                 smallActionButton(
                     hasAnyFavorite ? "heart.fill" : "heart",
                     title: hasAnyFavorite ? "已最愛" : "最愛",
-                    tint: hasAnyFavorite ? OlienPalette.favoriteTint : .primary
+                    tint: hasAnyFavorite ? OleinPalette.favoriteTint : .primary
                 ) {
                     toggleAlbumFavorite()
                 }
@@ -359,7 +359,7 @@ public struct AlbumDetailView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "opticaldisc")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(OlienPalette.primaryAccent)
+                        .foregroundStyle(OleinPalette.primaryAccent)
                     Text("第 \(group.disc) 片")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)

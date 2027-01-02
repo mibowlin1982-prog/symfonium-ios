@@ -43,7 +43,7 @@ public struct StaticCredentialStore: ServerCredentialStoring, Sendable {
 public struct KeychainStore: ServerCredentialStoring, Sendable {
     public let service: String
 
-    public init(service: String = "com.symfonium.ios.credentials") {
+    public init(service: String = "com.olein.ios.credentials") {
         self.service = service
     }
 

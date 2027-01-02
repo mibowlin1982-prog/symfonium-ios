@@ -66,11 +66,11 @@ public struct TrackSelectionBarModel: Identifiable {
 @MainActor
 @Observable
 public final class AppEnvironment {
-    private static let logger = Logger(subsystem: "com.olien.player", category: "AppEnvironment")
+    private static let logger = Logger(subsystem: "com.olein.player", category: "AppEnvironment")
 
     public let database: AppDatabase
     public let playerEngine: AudioPlayerEngine
-    public let themeEngine: SymfoniumThemeEngine
+    public let themeEngine: OleinThemeEngine
     public let artworkCache: ArtworkCache
     public let offlineCacheManager: OfflineCacheManager
     public let keychainStore: KeychainStore
@@ -93,7 +93,7 @@ public final class AppEnvironment {
     /// Optional shared request to switch tabs or expand Now Playing from nested views.
     public var shouldPresentNowPlaying: Bool = false
 
-    /// Active Symfonium-style multi-select pill bar rendered in `RootTabView.bottomChrome`
+    /// Active Olein-style multi-select pill bar rendered in `RootTabView.bottomChrome`
     /// so it always floats cleanly above `MiniPlayerBar` and the tab bar on every iOS version.
     public var activeTrackSelectionBar: TrackSelectionBarModel?
 
@@ -117,16 +117,16 @@ public final class AppEnvironment {
     public private(set) var searchHistory: [String] = []
 
     private let artworkDirectory: URL
-    private let lastScanDatesDefaultsKey = "com.olien.player.lastScanDates.v1"
-    private let pendingScanIDsDefaultsKey = "com.olien.player.pendingScanIDs.v1"
-    private let lastSearchQueryDefaultsKey = "com.olien.player.lastSearchQuery.v1"
-    private let searchHistoryDefaultsKey = "com.olien.player.searchHistory.v1"
+    private let lastScanDatesDefaultsKey = "com.olein.player.lastScanDates.v1"
+    private let pendingScanIDsDefaultsKey = "com.olein.player.pendingScanIDs.v1"
+    private let lastSearchQueryDefaultsKey = "com.olein.player.lastSearchQuery.v1"
+    private let searchHistoryDefaultsKey = "com.olein.player.searchHistory.v1"
     private let maxSearchHistoryCount = 20
-    private let artworkSchemaVersionKey = "com.olien.player.artworkSchemaVersion"
+    private let artworkSchemaVersionKey = "com.olein.player.artworkSchemaVersion"
     private let currentArtworkSchemaVersion = 2
-    private let metadataSchemaVersionKey = "com.olien.player.metadataSchemaVersion"
+    private let metadataSchemaVersionKey = "com.olein.player.metadataSchemaVersion"
     private let currentMetadataSchemaVersion = 5
-    private let libraryGroupSchemaVersionKey = "com.olien.player.libraryGroupSchemaVersion"
+    private let libraryGroupSchemaVersionKey = "com.olein.player.libraryGroupSchemaVersion"
     private let currentLibraryGroupSchemaVersion = 2
     private var pendingScanServerIDs: Set<UUID> = []
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
@@ -142,7 +142,7 @@ public final class AppEnvironment {
     public init(
         database: AppDatabase,
         playerEngine: AudioPlayerEngine,
-        themeEngine: SymfoniumThemeEngine = SymfoniumThemeEngine(),
+        themeEngine: OleinThemeEngine = OleinThemeEngine(),
         artworkCache: ArtworkCache = ArtworkCache(),
         offlineCacheManager: OfflineCacheManager = OfflineCacheManager(),
         keychainStore: KeychainStore = KeychainStore(),

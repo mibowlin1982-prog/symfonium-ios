@@ -213,11 +213,11 @@ public struct MarqueeText: View {
     }
 }
 
-/// Persistent floating rounded tinted Mini-Player pill modeled after the Symfonium home screen.
+/// Persistent floating rounded tinted Mini-Player pill modeled after the Olein home screen.
 /// Supports horizontal swipe to skip tracks, tap to expand, and upward drag to expand.
 public struct MiniPlayerBar: View {
     public var engine: AudioPlayerEngine
-    public var themeEngine: SymfoniumThemeEngine
+    public var themeEngine: OleinThemeEngine
     public var artworkURLProvider: (@Sendable (Track) -> URL?)?
     public var onExpand: () -> Void
 
@@ -226,7 +226,7 @@ public struct MiniPlayerBar: View {
 
     public init(
         engine: AudioPlayerEngine,
-        themeEngine: SymfoniumThemeEngine,
+        themeEngine: OleinThemeEngine,
         artworkURLProvider: (@Sendable (Track) -> URL?)? = nil,
         onExpand: @escaping () -> Void
     ) {

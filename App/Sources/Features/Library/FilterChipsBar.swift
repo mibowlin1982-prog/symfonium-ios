@@ -80,7 +80,7 @@ public struct LibraryFilterState: Sendable, Equatable {
     }
 }
 
-/// Horizontal sort and filter chip bar supporting Dynamic Type, zh-Hant labels, and Olien styling.
+/// Horizontal sort and filter chip bar supporting Dynamic Type, zh-Hant labels, and Olein styling.
 public struct FilterChipsBar: View {
     @Binding private var filterState: LibraryFilterState
     private let showSortMenu: Bool
@@ -140,7 +140,7 @@ public struct FilterChipsBar: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .foregroundStyle(.secondary)
-                            .background(OlienPalette.surface, in: Capsule())
+                            .background(OleinPalette.surface, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("清除所有篩選條件")
@@ -188,9 +188,9 @@ public struct FilterChipsBar: View {
             .font(.subheadline.weight(.medium))
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .foregroundStyle(isActive ? OlienPalette.quickActionForeground : .primary)
+            .foregroundStyle(isActive ? OleinPalette.quickActionForeground : .primary)
             .background(
-                isActive ? OlienPalette.quickActionFill : OlienPalette.surface,
+                isActive ? OleinPalette.quickActionFill : OleinPalette.surface,
                 in: Capsule()
             )
         }
@@ -228,7 +228,7 @@ public struct FilterChipsBar: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .foregroundStyle(.primary)
-            .background(OlienPalette.surface, in: Capsule())
+            .background(OleinPalette.surface, in: Capsule())
         }
         .accessibilityLabel("排序方式：\(filterState.sortOption.rawValue)")
     }
@@ -251,15 +251,15 @@ struct FilterChipButton: View {
             .font(.subheadline.weight(.medium))
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .foregroundStyle(isSelected ? OlienPalette.quickActionForeground : .primary)
+            .foregroundStyle(isSelected ? OleinPalette.quickActionForeground : .primary)
             .background(
-                isSelected ? OlienPalette.quickActionFill : OlienPalette.surface,
+                isSelected ? OleinPalette.quickActionFill : OleinPalette.surface,
                 in: Capsule()
             )
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        isSelected ? OlienPalette.primaryAccent.opacity(0.35) : Color.primary.opacity(0.08),
+                        isSelected ? OleinPalette.primaryAccent.opacity(0.35) : Color.primary.opacity(0.08),
                         lineWidth: 0.75
                     )
             )

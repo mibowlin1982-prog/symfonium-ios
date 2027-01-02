@@ -17,7 +17,7 @@ public enum AppLogLevel: String, Sendable, CaseIterable {
 
 /// Thread-safe persistent diagnostic & crash logger for Olein Player.
 ///
-/// Writes structured entries to `Application Support/OlienPlayer/Logs/olien-diagnostic.log`
+/// Writes structured entries to `Application Support/OleinPlayer/Logs/olein-diagnostic.log`
 /// with automatic rotation (2 MB max + `.prev` backup), keeps an in-memory tail for UI preview,
 /// captures uncaught Objective-C exceptions & fatal POSIX signals, and exports sanitized `.txt` reports.
 public final class AppLogger: @unchecked Sendable {
@@ -29,9 +29,9 @@ public final class AppLogger: @unchecked Sendable {
 
     private let maxLogBytes: Int64 = 2 * 1024 * 1024 // 2 MB
     private let maxInMemoryLines = 400
-    private let writeQueue = DispatchQueue(label: "com.olien.player.logger", qos: .utility)
+    private let writeQueue = DispatchQueue(label: "com.olein.player.logger", qos: .utility)
     private let stateLock = OSAllocatedUnfairLock(initialState: LoggerState())
-    private let osLogger = Logger(subsystem: "com.olien.player", category: "Diagnostics")
+    private let osLogger = Logger(subsystem: "com.olein.player", category: "Diagnostics")
 
     private struct LoggerState {
         var recentLines: [String] = []
@@ -56,14 +56,14 @@ public final class AppLogger: @unchecked Sendable {
             let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? fm.temporaryDirectory
             resolvedDir = appSupport
-                .appendingPathComponent("OlienPlayer", isDirectory: true)
+                .appendingPathComponent("OleinPlayer", isDirectory: true)
                 .appendingPathComponent("Logs", isDirectory: true)
         }
         try? fm.createDirectory(at: resolvedDir, withIntermediateDirectories: true)
 
         self.logDirectory = resolvedDir
-        self.currentLogURL = resolvedDir.appendingPathComponent("olien-diagnostic.log", isDirectory: false)
-        self.previousLogURL = resolvedDir.appendingPathComponent("olien-diagnostic.prev.log", isDirectory: false)
+        self.currentLogURL = resolvedDir.appendingPathComponent("olein-diagnostic.log", isDirectory: false)
+        self.previousLogURL = resolvedDir.appendingPathComponent("olein-diagnostic.prev.log", isDirectory: false)
 
         preloadRecentLines()
     }

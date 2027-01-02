@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "SymfoniumPlayer",
+    name: "OleinPlayer",
     platforms: [
         .iOS(.v18)
     ],
@@ -11,7 +11,7 @@ let package = Package(
         .library(name: "RemoteProviders", targets: ["RemoteProviders"]),
         .library(name: "AudioEngine", targets: ["AudioEngine"]),
         .library(name: "Casting", targets: ["Casting"]),
-        .library(name: "SymfoniumCarPlay", targets: ["SymfoniumCarPlay"]),
+        .library(name: "OleinCarPlay", targets: ["OleinCarPlay"]),
         .library(name: "Indexer", targets: ["Indexer"]),
         .library(name: "Features", targets: ["Features"])
     ],
@@ -58,7 +58,7 @@ let package = Package(
             path: "App/Sources/Casting"
         ),
         .target(
-            name: "SymfoniumCarPlay",
+            name: "OleinCarPlay",
             dependencies: [
                 "Core",
                 "AudioEngine",

@@ -97,7 +97,7 @@ public struct PlaylistsTabView: View {
 
                     contentArea
                 }
-                .background(OlienPalette.background.ignoresSafeArea())
+                .background(OleinPalette.background.ignoresSafeArea())
 
                 if let toastMessage {
                     LibraryToastBanner(message: toastMessage)
@@ -204,10 +204,10 @@ public struct PlaylistsTabView: View {
                         Text("新增播放清單")
                             .font(.subheadline.weight(.bold))
                     }
-                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .foregroundStyle(OleinPalette.quickActionForeground)
                     .padding(.horizontal, 14)
                     .frame(height: 36)
-                    .background(OlienPalette.quickActionFill, in: Capsule())
+                    .background(OleinPalette.quickActionFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
 
@@ -226,7 +226,7 @@ public struct PlaylistsTabView: View {
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 13)
                         .frame(height: 36)
-                        .background(OlienPalette.surfaceElevated, in: Capsule())
+                        .background(OleinPalette.surfaceElevated, in: Capsule())
                         .overlay(
                             Capsule()
                                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
@@ -247,7 +247,7 @@ public struct PlaylistsTabView: View {
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 13)
                     .frame(height: 36)
-                    .background(OlienPalette.surface, in: Capsule())
+                    .background(OleinPalette.surface, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -282,7 +282,7 @@ public struct PlaylistsTabView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
-        .background(OlienPalette.surface, in: RoundedRectangle(cornerRadius: OlienRadius.tile, style: .continuous))
+        .background(OleinPalette.surface, in: RoundedRectangle(cornerRadius: OleinRadius.tile, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
     }
@@ -294,7 +294,7 @@ public struct PlaylistsTabView: View {
         if isLoading {
             Spacer()
             ProgressView()
-                .tint(OlienPalette.primaryAccent)
+                .tint(OleinPalette.primaryAccent)
             Spacer()
         } else if playlists.isEmpty {
             ScrollView {
@@ -340,7 +340,7 @@ public struct PlaylistsTabView: View {
                             } label: {
                                 Label("編輯", systemImage: "pencil")
                             }
-                            .tint(OlienPalette.primaryAccent)
+                            .tint(OleinPalette.primaryAccent)
                         }
                 }
             }
@@ -390,13 +390,13 @@ public struct PlaylistsTabView: View {
             } label: {
                 Image(systemName: "play.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(playlist.trackCount > 0 ? OlienPalette.quickActionForeground : .secondary)
+                    .foregroundStyle(playlist.trackCount > 0 ? OleinPalette.quickActionForeground : .secondary)
                     .frame(width: 34, height: 34)
                     .background(
                         Circle().fill(
                             playlist.trackCount > 0
-                                ? OlienPalette.quickActionFill
-                                : OlienPalette.surface
+                                ? OleinPalette.quickActionFill
+                                : OleinPalette.surface
                         )
                     )
             }
@@ -468,16 +468,16 @@ public struct PlaylistsTabView: View {
                 artworkHash: hash,
                 fallbackTitle: playlist.name,
                 size: .grid300,
-                cornerRadius: OlienRadius.small
+                cornerRadius: OleinRadius.small
             )
             .frame(width: size, height: size)
         } else {
             ZStack {
-                RoundedRectangle(cornerRadius: OlienRadius.small, style: .continuous)
-                    .fill(OlienPalette.surfaceElevated)
+                RoundedRectangle(cornerRadius: OleinRadius.small, style: .continuous)
+                    .fill(OleinPalette.surfaceElevated)
                 Image(systemName: "music.note.list")
                     .font(.system(size: size * 0.4, weight: .semibold))
-                    .foregroundStyle(playlist.trackCount > 0 ? OlienPalette.primaryAccent : .secondary)
+                    .foregroundStyle(playlist.trackCount > 0 ? OleinPalette.primaryAccent : .secondary)
             }
             .frame(width: size, height: size)
         }
@@ -598,7 +598,7 @@ public struct PlaylistDetailView: View {
                 if isLoading {
                     Spacer()
                     ProgressView()
-                        .tint(OlienPalette.primaryAccent)
+                        .tint(OleinPalette.primaryAccent)
                     Spacer()
                 } else {
                     List {
@@ -671,7 +671,7 @@ public struct PlaylistDetailView: View {
                     .contentMargins(.bottom, 120, for: .scrollContent)
                 }
             }
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
 
             if let toastMessage {
                 LibraryToastBanner(message: toastMessage)
@@ -787,20 +787,20 @@ public struct PlaylistDetailView: View {
                         artworkHash: hash,
                         fallbackTitle: playlist.name,
                         size: .grid300,
-                        cornerRadius: OlienRadius.card
+                        cornerRadius: OleinRadius.card
                     )
                 } else {
                     ZStack {
-                        RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                            .fill(OlienPalette.surfaceElevated)
+                        RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                            .fill(OleinPalette.surfaceElevated)
                         Image(systemName: "music.note.list")
                             .font(.system(size: 52, weight: .semibold))
-                            .foregroundStyle(OlienPalette.primaryAccent)
+                            .foregroundStyle(OleinPalette.primaryAccent)
                     }
                 }
             }
             .frame(width: 168, height: 168)
-            .shadow(color: OlienPalette.mediumShadowColor, radius: 14, y: 6)
+            .shadow(color: OleinPalette.mediumShadowColor, radius: 14, y: 6)
 
             VStack(spacing: 6) {
                 Text(playlist.name)
@@ -833,13 +833,13 @@ public struct PlaylistDetailView: View {
                         Text("播放")
                             .font(.subheadline.weight(.bold))
                     }
-                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .foregroundStyle(OleinPalette.quickActionForeground)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
                     .background(
                         tracks.isEmpty
-                            ? OlienPalette.quickActionFill.opacity(0.42)
-                            : OlienPalette.quickActionFill,
+                            ? OleinPalette.quickActionFill.opacity(0.42)
+                            : OleinPalette.quickActionFill,
                         in: Capsule()
                     )
                 }
@@ -860,7 +860,7 @@ public struct PlaylistDetailView: View {
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
-                    .background(OlienPalette.surfaceElevated, in: Capsule())
+                    .background(OleinPalette.surfaceElevated, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(tracks.isEmpty)
@@ -898,7 +898,7 @@ public struct PlaylistDetailView: View {
             .foregroundStyle(disabled ? .secondary : .primary)
             .padding(.horizontal, 12)
             .frame(height: 32)
-            .background(OlienPalette.surface, in: Capsule())
+            .background(OleinPalette.surface, in: Capsule())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -997,20 +997,20 @@ private struct PlaylistEditorSheet: View {
                         .font(.body.weight(.medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
-                        .background(OlienPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OlienRadius.tile, style: .continuous))
+                        .background(OleinPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OleinRadius.tile, style: .continuous))
 
                     TextField("描述（選填）", text: $descriptionText, axis: .vertical)
                         .lineLimit(2...4)
                         .font(.subheadline)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
-                        .background(OlienPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OlienRadius.tile, style: .continuous))
+                        .background(OleinPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OleinRadius.tile, style: .continuous))
                 }
 
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.caption)
-                        .foregroundStyle(OlienPalette.semanticNegative)
+                        .foregroundStyle(OleinPalette.semanticNegative)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
@@ -1019,11 +1019,11 @@ private struct PlaylistEditorSheet: View {
                 } label: {
                     Text(isSaving ? "儲存中…" : confirmButtonTitle)
                         .font(.subheadline.weight(.bold))
-                        .foregroundStyle(OlienPalette.quickActionForeground)
+                        .foregroundStyle(OleinPalette.quickActionForeground)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
                         .background(
-                            canSubmit ? OlienPalette.quickActionFill : OlienPalette.quickActionFill.opacity(0.42),
+                            canSubmit ? OleinPalette.quickActionFill : OleinPalette.quickActionFill.opacity(0.42),
                             in: Capsule()
                         )
                 }
@@ -1033,7 +1033,7 @@ private struct PlaylistEditorSheet: View {
                 Spacer()
             }
             .padding(16)
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1113,14 +1113,14 @@ private struct AddTracksToPlaylistSheet: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 40)
-                .background(OlienPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OlienRadius.tile, style: .continuous))
+                .background(OleinPalette.surfaceElevated, in: RoundedRectangle(cornerRadius: OleinRadius.tile, style: .continuous))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
 
                 if isLoading {
                     Spacer()
                     ProgressView()
-                        .tint(OlienPalette.primaryAccent)
+                        .tint(OleinPalette.primaryAccent)
                     Spacer()
                 } else if candidates.isEmpty {
                     LibraryEmptyStateView(
@@ -1141,7 +1141,7 @@ private struct AddTracksToPlaylistSheet: View {
                                         artworkHash: env.effectiveArtworkHash(for: track),
                                         fallbackTitle: track.albumTitle ?? track.title,
                                         size: .grid300,
-                                        cornerRadius: OlienRadius.small
+                                        cornerRadius: OleinRadius.small
                                     )
                                     .frame(width: 44, height: 44)
 
@@ -1160,7 +1160,7 @@ private struct AddTracksToPlaylistSheet: View {
 
                                     Image(systemName: alreadyAdded ? "checkmark.circle.fill" : "plus.circle")
                                         .font(.system(size: 20, weight: .semibold))
-                                        .foregroundStyle(alreadyAdded ? OlienPalette.primaryAccent : .secondary)
+                                        .foregroundStyle(alreadyAdded ? OleinPalette.primaryAccent : .secondary)
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -1172,7 +1172,7 @@ private struct AddTracksToPlaylistSheet: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
             .navigationTitle("新增至「\(playlistName)」")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

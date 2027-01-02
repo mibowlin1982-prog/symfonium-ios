@@ -8,13 +8,13 @@ public struct QueueSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @Bindable public var engine: AudioPlayerEngine
-    public var themeEngine: SymfoniumThemeEngine
+    public var themeEngine: OleinThemeEngine
     public var artworkURLProvider: (@Sendable (Track) -> URL?)?
     public var warmPalette: PlayerWarmPalette?
 
     public init(
         engine: AudioPlayerEngine,
-        themeEngine: SymfoniumThemeEngine,
+        themeEngine: OleinThemeEngine,
         artworkURLProvider: (@Sendable (Track) -> URL?)? = nil,
         warmPalette: PlayerWarmPalette? = nil
     ) {

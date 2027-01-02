@@ -149,7 +149,7 @@ public enum DefaultServerConnectionTester {
         await withCheckedContinuation { continuation in
             let box = ConnectionBox(NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp))
             let gate = ProbeGate()
-            let queue = DispatchQueue(label: "com.olien.player.tcp-probe")
+            let queue = DispatchQueue(label: "com.olein.player.tcp-probe")
             queue.asyncAfter(deadline: .now() + timeout) {
                 if gate.tryComplete() {
                     box.connection.cancel()

@@ -29,7 +29,7 @@ public enum HomeSectionKind: String, CaseIterable, Identifiable, Codable, Sendab
     }
 }
 
-/// Symfonium-inspired Olein Player Home Dashboard matching the Traditional Chinese reference layout.
+/// Olein-inspired Olein Player Home Dashboard matching the Traditional Chinese reference layout.
 public struct HomeDashboardView: View {
     @Environment(AppEnvironment.self) private var env
 
@@ -116,7 +116,7 @@ public struct HomeDashboardView: View {
                     onSettings: onOpenSettings
                 ) {
                     HStack(spacing: 10) {
-                        OlienPandaLogo(size: 46)
+                        OleinPandaLogo(size: 46)
                         VStack(alignment: .leading, spacing: 0) {
                             Text("Olein Player")
                                 .font(.headline.weight(.bold))
@@ -137,10 +137,10 @@ public struct HomeDashboardView: View {
                 if let notice = actionNotice {
                     Text(notice)
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(OlienPalette.primaryAccent)
+                        .foregroundStyle(OleinPalette.primaryAccent)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Capsule().fill(OlienPalette.surface))
+                        .background(Capsule().fill(OleinPalette.surface))
                         .padding(.horizontal, 16)
                         .transition(.opacity)
                 }
@@ -179,7 +179,7 @@ public struct HomeDashboardView: View {
             }
             .padding(.bottom, 24)
         }
-        .background(OlienPalette.background.ignoresSafeArea())
+        .background(OleinPalette.background.ignoresSafeArea())
         .refreshable {
             await env.refreshLibraryAndArtwork()
             await loadData(forceRandomRefresh: true)
@@ -216,7 +216,7 @@ public struct HomeDashboardView: View {
 
     private var emptyServerHeroCard: some View {
         VStack(spacing: 18) {
-            OlienPandaLogo(size: 88)
+            OleinPandaLogo(size: 88)
                 .padding(.top, 8)
 
             VStack(spacing: 6) {
@@ -245,8 +245,8 @@ public struct HomeDashboardView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(
-                        RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                            .fill(OlienPalette.primaryAccent)
+                        RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                            .fill(OleinPalette.primaryAccent)
                     )
             }
             .buttonStyle(.plain)
@@ -255,8 +255,8 @@ public struct HomeDashboardView: View {
         .padding(24)
         .frame(maxWidth: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: OlienRadius.sheet, style: .continuous)
-                .fill(OlienPalette.surfaceElevated)
+            RoundedRectangle(cornerRadius: OleinRadius.sheet, style: .continuous)
+                .fill(OleinPalette.surfaceElevated)
                 .shadow(color: Color.black.opacity(0.06), radius: 12, x: 0, y: 4)
         )
         .padding(.horizontal, 16)
@@ -265,7 +265,7 @@ public struct HomeDashboardView: View {
 
     private var emptyLibraryCard: some View {
         VStack(spacing: 16) {
-            OlienPandaLogo(size: 68)
+            OleinPandaLogo(size: 68)
             Text("媒體庫目前沒有音樂")
                 .font(.headline.weight(.bold))
                 .foregroundStyle(.primary)
@@ -280,11 +280,11 @@ public struct HomeDashboardView: View {
                 } label: {
                     Label("立即掃描", systemImage: "arrow.clockwise")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OlienPalette.quickActionForeground)
+                        .foregroundStyle(OleinPalette.quickActionForeground)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 12)
                         .background(
-                            Capsule().fill(OlienPalette.quickActionFill)
+                            Capsule().fill(OleinPalette.quickActionFill)
                         )
                 }
                 .buttonStyle(.plain)
@@ -302,7 +302,7 @@ public struct HomeDashboardView: View {
                         .padding(.horizontal, 18)
                         .padding(.vertical, 12)
                         .background(
-                            Capsule().fill(OlienPalette.surface)
+                            Capsule().fill(OleinPalette.surface)
                         )
                 }
                 .buttonStyle(.plain)
@@ -311,8 +311,8 @@ public struct HomeDashboardView: View {
         .padding(24)
         .frame(maxWidth: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: OlienRadius.sheet, style: .continuous)
-                .fill(OlienPalette.surfaceElevated)
+            RoundedRectangle(cornerRadius: OleinRadius.sheet, style: .continuous)
+                .fill(OleinPalette.surfaceElevated)
         )
         .padding(.horizontal, 16)
     }
@@ -344,8 +344,8 @@ public struct HomeDashboardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                .fill(OlienPalette.surface)
+            RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                .fill(OleinPalette.surface)
         )
         .padding(.horizontal, 16)
     }
@@ -353,7 +353,7 @@ public struct HomeDashboardView: View {
     private func scanErrorBanner(serverID: UUID, name: String, message: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(OlienPalette.settingsAccent)
+                .foregroundStyle(OleinPalette.settingsAccent)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(name) 掃描失敗")
                     .font(.caption.weight(.semibold))
@@ -373,13 +373,13 @@ public struct HomeDashboardView: View {
         }
         .padding(12)
         .background(
-            RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                .fill(OlienPalette.surface)
+            RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                .fill(OleinPalette.surface)
         )
         .padding(.horizontal, 16)
     }
 
-    // MARK: - Sections (matching Symfonium screenshots)
+    // MARK: - Sections (matching Olein screenshots)
 
     private var recentlyAddedSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -392,7 +392,7 @@ public struct HomeDashboardView: View {
                         summary: album,
                         style: .compact,
                         showPlayButton: true,
-                        cornerRadius: OlienRadius.tile,
+                        cornerRadius: OleinRadius.tile,
                         onTap: {
                             onSelectAlbum?(album)
                         },
@@ -469,11 +469,11 @@ public struct HomeDashboardView: View {
             HStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .foregroundStyle(OleinPalette.quickActionForeground)
                     .frame(width: 22)
                 Text(title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .foregroundStyle(OleinPalette.quickActionForeground)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
@@ -481,10 +481,10 @@ public struct HomeDashboardView: View {
             .padding(.horizontal, 14)
             .frame(minHeight: 48)
             .background(
-                RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                    .fill(OlienPalette.quickActionFill)
+                RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                    .fill(OleinPalette.quickActionFill)
             )
-            .contentShape(RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -528,7 +528,7 @@ public struct HomeDashboardView: View {
                             summary: album,
                             style: .standard,
                             showPlayButton: true,
-                            cornerRadius: OlienRadius.tile,
+                            cornerRadius: OleinRadius.tile,
                             onTap: { onSelectAlbum?(album) },
                             onPlay: { playAlbum(album) }
                         )
@@ -555,7 +555,7 @@ public struct HomeDashboardView: View {
                         summary: album,
                         style: .compact,
                         showPlayButton: false,
-                        cornerRadius: OlienRadius.tile,
+                        cornerRadius: OleinRadius.tile,
                         onTap: { onSelectAlbum?(album) },
                         onPlay: { playAlbum(album) }
                     )

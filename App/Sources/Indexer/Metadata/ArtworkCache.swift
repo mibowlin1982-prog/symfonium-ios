@@ -153,7 +153,7 @@ public actor ArtworkCache {
     public func storeArtwork(_ imageData: Data, albumHash: String) async throws -> (gridURL: URL, nowPlayingURL: URL) {
         guard Self.isCompleteImageData(imageData) else {
             throw NSError(
-                domain: "com.olien.player.artwork",
+                domain: "com.olein.player.artwork",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Incomplete or truncated artwork image data."]
             )

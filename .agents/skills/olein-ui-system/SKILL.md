@@ -1,12 +1,12 @@
 ---
-name: symfonium-ui-system
-description: Designs and implements Symfonium-inspired SwiftUI interfaces including dynamic album-art color extraction, customizable Now Playing screen, gesture Mini-Player, queue drawer, synced lyrics view, and filterable library tabs. Use for all UI/UX work.
+name: olein-ui-system
+description: Designs and implements Olein-inspired SwiftUI interfaces including dynamic album-art color extraction, customizable Now Playing screen, gesture Mini-Player, queue drawer, synced lyrics view, and filterable library tabs. Use for all UI/UX work.
 ---
 
-# Symfonium-Style SwiftUI Design System
+# Olein-Style SwiftUI Design System
 
 ## Visual & Interaction Principles
-1. **Dynamic Artwork Theming (`SymfoniumThemeEngine`)**:
+1. **Dynamic Artwork Theming (`OleinThemeEngine`)**:
    - Extract primary, secondary, and surface accent colors from the current album cover using downsampled Core Image / vImage k-means or `CIAreaAverage` + vibrancy adjustment.
    - Smoothly cross-fade Now Playing gradients (`animation(.easeInOut(duration: 0.45))`) while enforcing WCAG AA (`>= 4.5:1`) contrast for foreground typography and controls.
 2. **Customizable Now Playing Screen**:

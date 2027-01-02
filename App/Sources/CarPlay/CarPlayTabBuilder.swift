@@ -61,9 +61,9 @@ public final class CarPlayTabBuilder: NSObject, CPTabBarTemplateDelegate {
         self.interfaceController = interfaceController
 
         let maxTabs = max(1, CPTabBarTemplate.maximumTabCount)
-        let showHome = Self.boolSetting("olien.carplay.showHome")
-        let showLibrary = Self.boolSetting("olien.carplay.showLibrary")
-        let showPlaylists = Self.boolSetting("olien.carplay.showPlaylists")
+        let showHome = Self.boolSetting("olein.carplay.showHome")
+        let showLibrary = Self.boolSetting("olein.carplay.showLibrary")
+        let showPlaylists = Self.boolSetting("olein.carplay.showPlaylists")
 
         let home = CPListTemplate(title: "首頁", sections: [])
         home.tabTitle = "首頁"
@@ -303,8 +303,8 @@ public final class CarPlayTabBuilder: NSObject, CPTabBarTemplateDelegate {
             }
             quickItems.append(shuffleAllItem)
 
-            // 4. 離線快取 (controlled by olien.carplay.showOffline, always accessible on 4-tab head units)
-            if Self.boolSetting("olien.carplay.showOffline") {
+            // 4. 離線快取 (controlled by olein.carplay.showOffline, always accessible on 4-tab head units)
+            if Self.boolSetting("olein.carplay.showOffline") {
                 let offlineItem = CPListItem(
                     text: "離線快取",
                     detailText: offlineCount > 0 ? "\(offlineCount) 首已快取" : "無網路時可播放已快取歌曲"

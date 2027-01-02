@@ -495,7 +495,7 @@ final class MetadataAndLyricsTests: XCTestCase {
 
         // Block 4: VORBIS_COMMENT
         var vc = Data()
-        let vendor = Data("SymfoniumTest".utf8)
+        let vendor = Data("OleinTest".utf8)
         vc.append(contentsOf: uint32LE(UInt32(vendor.count)))
         vc.append(vendor)
         vc.append(contentsOf: uint32LE(UInt32(comments.count)))

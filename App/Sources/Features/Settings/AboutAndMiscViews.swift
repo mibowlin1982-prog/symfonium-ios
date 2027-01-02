@@ -304,7 +304,7 @@ public struct ChangelogView: View {
 
 // MARK: - 關於 Olein Player
 
-public struct AboutOlienView: View {
+public struct AboutOleinView: View {
     public init() {}
 
     private var versionString: String {

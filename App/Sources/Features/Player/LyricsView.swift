@@ -8,7 +8,7 @@ public struct LyricsView: View {
     @Environment(\.dismiss) private var dismiss
 
     public var engine: AudioPlayerEngine
-    public var themeEngine: SymfoniumThemeEngine
+    public var themeEngine: OleinThemeEngine
     public var lyrics: ParsedLyrics?
     public var isLoading: Bool
     public var isEmbeddedOverlay: Bool
@@ -19,7 +19,7 @@ public struct LyricsView: View {
 
     public init(
         engine: AudioPlayerEngine,
-        themeEngine: SymfoniumThemeEngine,
+        themeEngine: OleinThemeEngine,
         lyrics: ParsedLyrics?,
         isLoading: Bool = false,
         isEmbeddedOverlay: Bool = false,

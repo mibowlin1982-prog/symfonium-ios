@@ -26,8 +26,8 @@ permissions:
 
 env:
   APP_NAME: OleinPlayer
-  SCHEME: SymfoniumIOS
-  ARCHIVE_PATH: build/SymfoniumIOS.xcarchive
+  SCHEME: OleinIOS
+  ARCHIVE_PATH: build/OleinIOS.xcarchive
 
 jobs:
   unit-tests:
@@ -58,13 +58,13 @@ jobs:
           fi
           echo "Using Simulator ID: $SIM_ID"
           xcodebuild test \
-            -scheme SymfoniumPlayer-Package \
+            -scheme OleinPlayer-Package \
             -destination "platform=iOS Simulator,id=$SIM_ID"
 
       - name: Generate Xcode project and run Simulator build check
         run: |
           xcodegen generate
-          xcodebuild -project SymfoniumIOS.xcodeproj \
+          xcodebuild -project OleinIOS.xcodeproj \
             -scheme "$SCHEME" \
             -destination "generic/platform=iOS Simulator" \
             -configuration Debug \
@@ -120,7 +120,7 @@ jobs:
       - name: Build unsigned iOS archive
         run: |
           xcodebuild archive \
-            -project SymfoniumIOS.xcodeproj \
+            -project OleinIOS.xcodeproj \
             -scheme "$SCHEME" \
             -configuration Release \
             -destination "generic/platform=iOS" \

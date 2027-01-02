@@ -39,7 +39,7 @@ public enum NowPlayingAction: String, CaseIterable, Identifiable, Codable, Senda
     }
 }
 
-/// Full-screen Symfonium-inspired Now Playing screen with warm artwork-derived gradient,
+/// Full-screen Olein-inspired Now Playing screen with warm artwork-derived gradient,
 /// queue pill, full-width rounded artwork (tap to flip to lyrics, swipe to skip),
 /// draggable seek bar with buffered portion, three-slot time + playback speed row,
 /// centered metadata + subtle quality pill + NAS waking badge, circular play/pause + prev/next,
@@ -49,7 +49,7 @@ public struct NowPlayingView: View {
     @Environment(AppEnvironment.self) private var env: AppEnvironment?
 
     @Bindable public var engine: AudioPlayerEngine
-    public var themeEngine: SymfoniumThemeEngine
+    public var themeEngine: OleinThemeEngine
     public var sourceProtocolLabel: String?
     public var castDeviceName: String?
     public var bufferProgress: Double
@@ -85,7 +85,7 @@ public struct NowPlayingView: View {
 
     public init(
         engine: AudioPlayerEngine,
-        themeEngine: SymfoniumThemeEngine,
+        themeEngine: OleinThemeEngine,
         sourceProtocolLabel: String? = nil,
         castDeviceName: String? = nil,
         bufferProgress: Double = 0,
@@ -570,7 +570,7 @@ public struct NowPlayingView: View {
                         .fill(warmPalette.accent.swiftUIColor)
                         .frame(width: max(4, width * playedRatio), height: 6)
 
-                    // Vertical pill thumb (Symfonium style)
+                    // Vertical pill thumb (Olein style)
                     Capsule()
                         .fill(warmPalette.accent.swiftUIColor)
                         .frame(width: thumbWidth, height: thumbHeight)
@@ -993,7 +993,7 @@ public struct NowPlayingView: View {
 
         guard let url else {
             highResArtwork = nil
-            withAnimation(.easeInOut(duration: SymfoniumThemeEngine.transitionDuration)) {
+            withAnimation(.easeInOut(duration: OleinThemeEngine.transitionDuration)) {
                 warmPalette = PlayerWarmPalette.fromThemeEngine(themeEngine)
             }
             return
@@ -1008,7 +1008,7 @@ public struct NowPlayingView: View {
 
         guard !Task.isCancelled else { return }
         highResArtwork = image
-        withAnimation(.easeInOut(duration: SymfoniumThemeEngine.transitionDuration)) {
+        withAnimation(.easeInOut(duration: OleinThemeEngine.transitionDuration)) {
             warmPalette = extractedWarm
         }
         themeEngine.updateTheme(from: image, cacheKey: cacheKey)

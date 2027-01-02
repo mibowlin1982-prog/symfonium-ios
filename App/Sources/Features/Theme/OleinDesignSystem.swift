@@ -4,7 +4,7 @@ import UIKit
 /// Spotify-inspired dark-first adaptive color tokens for Olein Player.
 /// Dark mode (primary) uses the near-black cocoon (`#121212` / `#181818` / `#1f1f1f`)
 /// with `#1ed760` as the singular functional brand accent (matching `DESIGN.md`).
-public enum OlienPalette {
+public enum OleinPalette {
     // MARK: - Core Surfaces
 
     /// Main screen canvas background (`#121212` dark / `#F6F6F6` light).
@@ -209,7 +209,7 @@ public enum OlienPalette {
 }
 
 /// Shared corner-radius tokens for Olein Player (matching Spotify geometry in `DESIGN.md`).
-public enum OlienRadius {
+public enum OleinRadius {
     public static let minimal: CGFloat = 2
     public static let subtle: CGFloat = 4
     public static let small: CGFloat = 6
@@ -223,9 +223,9 @@ public enum OlienRadius {
 }
 
 /// Minimalist Olein Player panda emblem.
-/// Prefers bundled `LaunchLogo` (or legacy `OlienLogo`) asset; otherwise renders a clean
+/// Prefers bundled `LaunchLogo` (or legacy `OleinLogo`) asset; otherwise renders a clean
 /// cream-background (`#F6F2E9`) minimalist panda head matching `DESIGN.md`.
-public struct OlienPandaLogo: View {
+public struct OleinPandaLogo: View {
     public var size: CGFloat
 
     public init(size: CGFloat = 44) {
@@ -233,7 +233,7 @@ public struct OlienPandaLogo: View {
     }
 
     public var body: some View {
-        if let image = UIImage(named: "LaunchLogo") ?? UIImage(named: "OlienLogo") {
+        if let image = UIImage(named: "LaunchLogo") ?? UIImage(named: "OleinLogo") {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFit()
@@ -324,7 +324,7 @@ public struct OlienPandaLogo: View {
                 )
             }
             .frame(width: size, height: size)
-            .shadow(color: OlienPalette.mediumShadowColor, radius: 4, x: 0, y: 2)
+            .shadow(color: OleinPalette.mediumShadowColor, radius: 4, x: 0, y: 2)
         }
     }
 }

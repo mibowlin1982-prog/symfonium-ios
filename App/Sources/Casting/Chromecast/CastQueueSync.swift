@@ -4,7 +4,7 @@ import Foundation
 import GoogleCast
 import Indexer
 
-/// Translates Symfonium `PlaybackQueue` items into Google Cast `[GCKMediaQueueItem]`
+/// Translates Olein `PlaybackQueue` items into Google Cast `[GCKMediaQueueItem]`
 /// with `GCKMediaMetadata` and tokenized `CastLocalStreamProxy` stream & artwork URLs.
 public enum CastQueueSync {
     /// Maximum number of queue items sent in a single `QUEUE_LOAD` payload to stay well under
@@ -137,7 +137,7 @@ public enum CastQueueSync {
         return (castItems, resolvedStartIndex)
     }
 
-    /// Maps Symfonium `RepeatMode` + shuffle state to `GCKMediaRepeatMode`.
+    /// Maps Olein `RepeatMode` + shuffle state to `GCKMediaRepeatMode`.
     public static func castRepeatMode(repeatMode: RepeatMode, isShuffled: Bool) -> GCKMediaRepeatMode {
         switch (repeatMode, isShuffled) {
         case (.one, _):

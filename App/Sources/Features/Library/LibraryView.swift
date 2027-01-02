@@ -60,7 +60,7 @@ public struct LibraryView: View {
                         hubRow("遠端資料夾", systemImage: "folder.fill", count: "\(env.servers.count)")
                     }
                 }
-                .listRowBackground(OlienPalette.surface)
+                .listRowBackground(OleinPalette.surface)
 
                 if !genres.isEmpty {
                     Section("曲風") {
@@ -72,7 +72,7 @@ public struct LibraryView: View {
                             }
                         }
                     }
-                    .listRowBackground(OlienPalette.surface)
+                    .listRowBackground(OleinPalette.surface)
                 }
 
                 Section {
@@ -104,12 +104,12 @@ public struct LibraryView: View {
                             isShowingNewPlaylistAlert = true
                         } label: {
                             Image(systemName: "plus.circle.fill")
-                                .foregroundStyle(OlienPalette.primaryAccent)
+                                .foregroundStyle(OleinPalette.primaryAccent)
                         }
                         .accessibilityLabel("新增播放清單")
                     }
                 }
-                .listRowBackground(OlienPalette.surface)
+                .listRowBackground(OleinPalette.surface)
 
                 Section("智慧播放清單") {
                     ForEach(Self.defaultSmartPlaylists) { rule in
@@ -120,11 +120,11 @@ public struct LibraryView: View {
                         }
                     }
                 }
-                .listRowBackground(OlienPalette.surface)
+                .listRowBackground(OleinPalette.surface)
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(OlienPalette.background.ignoresSafeArea())
+            .background(OleinPalette.background.ignoresSafeArea())
             .contentMargins(.bottom, 118, for: .scrollContent)
             .navigationTitle("媒體庫")
             .alert("新增播放清單", isPresented: $isShowingNewPlaylistAlert) {
@@ -144,7 +144,7 @@ public struct LibraryView: View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(OlienPalette.primaryAccent)
+                .foregroundStyle(OleinPalette.primaryAccent)
                 .frame(width: 28)
             Text(title)
                 .font(.body.weight(.medium))
@@ -246,7 +246,7 @@ private struct GenreDetailListView: View {
             }
             .padding(.bottom, 118)
         }
-        .background(OlienPalette.background.ignoresSafeArea())
+        .background(OleinPalette.background.ignoresSafeArea())
         .navigationTitle(genre)
         .task(id: env.libraryVersion) {
             tracks = await env.songs(sort: .artist, ascending: true, genre: genre)
@@ -293,7 +293,7 @@ private struct LibraryPlaylistDetailView: View {
                 .padding(.bottom, 118)
             }
         }
-        .background(OlienPalette.background.ignoresSafeArea())
+        .background(OleinPalette.background.ignoresSafeArea())
         .navigationTitle(playlist.name)
         .task {
             let playlistID = playlist.id.uuidString
@@ -352,7 +352,7 @@ private struct LibrarySmartPlaylistDetailView: View {
                 .padding(.bottom, 118)
             }
         }
-        .background(OlienPalette.background.ignoresSafeArea())
+        .background(OleinPalette.background.ignoresSafeArea())
         .navigationTitle(rule.name)
         .task(id: env.libraryVersion) {
             tracks = (try? await env.database.fetchTracks(for: rule)) ?? []

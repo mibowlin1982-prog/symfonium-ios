@@ -62,7 +62,7 @@ public enum LibraryNavDestination: Hashable, Sendable {
     case folders
 }
 
-/// Five-icon action bar matching the Symfonium `所有專輯` screenshot:
+/// Five-icon action bar matching the Olein `所有專輯` screenshot:
 /// Play all, Shuffle, Play next, Add to queue, Mix.
 public struct LibraryActionRow: View {
     public var isDisabled: Bool
@@ -158,7 +158,7 @@ public struct LibraryMultiSelectBar: View {
 
             Button("全選", action: onSelectAll)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(OlienPalette.primaryAccent)
+                .foregroundStyle(OleinPalette.primaryAccent)
 
             iconButton("play.fill", label: "播放已選項目", action: onPlay)
             iconButton("text.line.first.and.arrowtriangle.forward", label: "下一首播放", action: onPlayNext)
@@ -169,14 +169,14 @@ public struct LibraryMultiSelectBar: View {
 
             Button("完成", action: onCancel)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(OlienPalette.primaryAccent)
+                .foregroundStyle(OleinPalette.primaryAccent)
                 .padding(.leading, 4)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                .fill(OlienPalette.surface)
+            RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                .fill(OleinPalette.surface)
         )
         .padding(.horizontal, 14)
         .padding(.vertical, 4)
@@ -186,7 +186,7 @@ public struct LibraryMultiSelectBar: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(selectedCount > 0 ? OlienPalette.primaryAccent : Color.secondary.opacity(0.5))
+                .foregroundStyle(selectedCount > 0 ? OleinPalette.primaryAccent : Color.secondary.opacity(0.5))
                 .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
@@ -196,7 +196,7 @@ public struct LibraryMultiSelectBar: View {
     }
 }
 
-/// Floating Symfonium-style pill action bar anchored above the MiniPlayer during song multi-select.
+/// Floating Olein-style pill action bar anchored above the MiniPlayer during song multi-select.
 public struct FloatingTrackSelectionBar: View {
     public let selectedCount: Int
     public let totalCount: Int
@@ -238,9 +238,9 @@ public struct FloatingTrackSelectionBar: View {
             Button(action: onCancel) {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(OlienPalette.quickActionForeground)
+                    .foregroundStyle(OleinPalette.quickActionForeground)
                     .frame(width: 34, height: 34)
-                    .background(OlienPalette.quickActionFill, in: Circle())
+                    .background(OleinPalette.quickActionFill, in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("清除選取項目")
@@ -262,7 +262,7 @@ public struct FloatingTrackSelectionBar: View {
             actionIcon(
                 "music.note.list",
                 label: "加入到播放清單",
-                tint: hasSelection ? OlienPalette.primaryAccent : Color.secondary.opacity(0.42),
+                tint: hasSelection ? OleinPalette.primaryAccent : Color.secondary.opacity(0.42),
                 action: onAddToPlaylist
             )
 
@@ -310,7 +310,7 @@ public struct FloatingTrackSelectionBar: View {
         .padding(.vertical, 8)
         .background(
             Capsule(style: .continuous)
-                .fill(OlienPalette.surfaceElevated)
+                .fill(OleinPalette.surfaceElevated)
                 .shadow(color: Color.black.opacity(0.42), radius: 14, x: 0, y: 6)
         )
         .overlay(
@@ -412,7 +412,7 @@ public struct LibraryTrackRow: View {
                     Button(action: onToggleFavorite) {
                         Image(systemName: track.isFavorite ? "heart.fill" : "heart")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(track.isFavorite ? OlienPalette.favoriteTint : Color.secondary.opacity(0.6))
+                            .foregroundStyle(track.isFavorite ? OleinPalette.favoriteTint : Color.secondary.opacity(0.6))
                             .frame(width: 24, height: 18)
                             .contentShape(Rectangle())
                     }
@@ -475,8 +475,8 @@ public struct LibraryTrackRow: View {
         .padding(.vertical, 6)
         .background(
             isSelected
-                ? OlienPalette.tabSelectedPill.opacity(0.55)
-                : (isCurrentlyPlaying ? OlienPalette.surface.opacity(0.55) : Color.clear)
+                ? OleinPalette.tabSelectedPill.opacity(0.55)
+                : (isCurrentlyPlaying ? OleinPalette.surface.opacity(0.55) : Color.clear)
         )
     }
 
@@ -486,7 +486,7 @@ public struct LibraryTrackRow: View {
             if isMultiSelecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 22))
-                    .foregroundStyle(isSelected ? OlienPalette.primaryAccent : .secondary)
+                    .foregroundStyle(isSelected ? OleinPalette.primaryAccent : .secondary)
                     .frame(width: 26)
             }
 
@@ -496,12 +496,12 @@ public struct LibraryTrackRow: View {
                         artworkHash: artworkHash,
                         fallbackTitle: track.albumTitle ?? track.title,
                         size: .grid300,
-                        cornerRadius: OlienRadius.small
+                        cornerRadius: OleinRadius.small
                     )
                     .frame(width: 50, height: 50)
 
                     if isCurrentlyPlaying {
-                        RoundedRectangle(cornerRadius: OlienRadius.small, style: .continuous)
+                        RoundedRectangle(cornerRadius: OleinRadius.small, style: .continuous)
                             .fill(Color.black.opacity(0.38))
                             .frame(width: 50, height: 50)
                         Image(systemName: "waveform")
@@ -514,7 +514,7 @@ public struct LibraryTrackRow: View {
                     if isCurrentlyPlaying {
                         Image(systemName: "waveform")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(OlienPalette.primaryAccent)
+                            .foregroundStyle(OleinPalette.primaryAccent)
                     } else {
                         Text("\(trackNumber)")
                             .font(.subheadline.monospacedDigit())
@@ -527,7 +527,7 @@ public struct LibraryTrackRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(LibraryFormatters.safeTrackTitle(track))
                     .font(.body.weight(isCurrentlyPlaying ? .semibold : .medium))
-                    .foregroundStyle(isCurrentlyPlaying ? OlienPalette.primaryAccent : .primary)
+                    .foregroundStyle(isCurrentlyPlaying ? OleinPalette.primaryAccent : .primary)
                     .lineLimit(1)
 
                 HStack(spacing: 5) {
@@ -549,7 +549,7 @@ public struct LibraryTrackRow: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
-                        .background(OlienPalette.surface, in: Capsule())
+                        .background(OleinPalette.surface, in: Capsule())
                         .lineLimit(1)
                 }
             }
@@ -643,8 +643,8 @@ public struct LibraryScanningBanner: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: OlienRadius.card, style: .continuous)
-                    .fill(OlienPalette.surface)
+                RoundedRectangle(cornerRadius: OleinRadius.card, style: .continuous)
+                    .fill(OleinPalette.surface)
             )
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
@@ -679,9 +679,9 @@ public struct LibraryEmptyStateView: View {
         VStack(spacing: 14) {
             Image(systemName: systemImage)
                 .font(.system(size: 40, weight: .light))
-                .foregroundStyle(OlienPalette.primaryAccent.opacity(0.75))
+                .foregroundStyle(OleinPalette.primaryAccent.opacity(0.75))
                 .frame(width: 72, height: 72)
-                .background(Circle().fill(OlienPalette.surface))
+                .background(Circle().fill(OleinPalette.surface))
 
             Text(title)
                 .font(.headline.weight(.semibold))
@@ -697,10 +697,10 @@ public struct LibraryEmptyStateView: View {
                 Button(action: action) {
                     Text(buttonTitle)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OlienPalette.quickActionForeground)
+                        .foregroundStyle(OleinPalette.quickActionForeground)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 10)
-                        .background(OlienPalette.quickActionFill, in: Capsule())
+                        .background(OleinPalette.quickActionFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)

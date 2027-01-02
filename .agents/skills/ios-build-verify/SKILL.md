@@ -9,11 +9,11 @@ description: Runs iOS build checks, Swift unit tests, Swift 6 concurrency audits
 1. Run Swift Package tests for pure Swift modules (`swift test`) if applicable.
 2. Run Xcode simulator build check:
    ```bash
-   xcodebuild -scheme SymfoniumIOS -destination 'generic/platform=iOS Simulator' -configuration Debug build
+   xcodebuild -scheme OleinIOS -destination 'generic/platform=iOS Simulator' -configuration Debug build
    ```
 3. Run unit tests on an available iOS Simulator:
    ```bash
-   xcodebuild test -scheme SymfoniumIOS -destination 'platform=iOS Simulator,name=iPhone 16 Pro'
+   xcodebuild test -scheme OleinIOS -destination 'platform=iOS Simulator,name=iPhone 16 Pro'
    ```
 4. Audit for common iOS music-app regressions:
    - Any blocking I/O or database queries on `@MainActor`.
