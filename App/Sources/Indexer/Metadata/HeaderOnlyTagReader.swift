@@ -1136,8 +1136,9 @@ public struct HeaderOnlyTagReader: Sendable {
     private static func decodeID3Text(_ payload: Data.SubSequence) -> String? {
         guard let encodingByte = payload.first else { return nil }
         let body = payload.dropFirst()
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0"))
         let decoded = splitID3EncodedStrings(body, encodingByte: encodingByte, maxParts: 1).first?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: trimSet)
         return (decoded?.isEmpty == false) ? decoded : nil
     }
 
@@ -1186,8 +1187,25 @@ public struct HeaderOnlyTagReader: Sendable {
 
         if start <= data.endIndex {
             var tail = data[start..<data.endIndex]
-            while tail.last == 0 {
-                tail = tail.dropLast()
+            if isUTF16 {
+                // Only strip trailing 2-byte UTF-16 null terminators (0x00 0x00).
+                // Stripping single 0x00 bytes destroys the high byte of trailing UTF-16LE ASCII characters
+                // (e.g. "My Heart Will Go On" ending in 0x6E 0x00 became "My Heart Will Go O").
+                if tail.count % 2 == 1, tail.last == 0 {
+                    tail = tail.dropLast()
+                }
+                while tail.count >= 2 {
+                    let secondLast = tail.index(tail.endIndex, offsetBy: -2)
+                    if tail[secondLast] == 0 && tail[tail.index(before: tail.endIndex)] == 0 {
+                        tail = tail.dropLast(2)
+                    } else {
+                        break
+                    }
+                }
+            } else {
+                while tail.last == 0 {
+                    tail = tail.dropLast()
+                }
             }
             if let str = String(data: Data(tail), encoding: encoding) {
                 results.append(str)

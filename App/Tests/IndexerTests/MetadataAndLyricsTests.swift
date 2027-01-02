@@ -348,6 +348,63 @@ final class MetadataAndLyricsTests: XCTestCase {
         XCTAssertEqual(tags.coverArtCandidateSizes, [primaryCover.count, secondaryPhoto.count])
     }
 
+    func testHeaderOnlyTagReaderID3v2UTF16LEPreservesLastCharacter() {
+        func utf16LEFrame(id: String, value: String, withNullTerminator: Bool) -> Data {
+            var payload = Data([0x01, 0xFF, 0xFE]) // ID3 UTF-16 with LE BOM
+            if let encoded = value.data(using: .utf16LittleEndian) {
+                payload.append(encoded)
+            }
+            if withNullTerminator {
+                payload.append(contentsOf: [0x00, 0x00])
+            }
+            var frame = Data(id.utf8)
+            frame.append(contentsOf: Self.uint32BE(UInt32(payload.count)))
+            frame.append(contentsOf: [0x00, 0x00])
+            frame.append(payload)
+            return frame
+        }
+
+        func buildID3(_ body: Data) -> Data {
+            var header = Data("ID3".utf8)
+            header.append(contentsOf: [0x03, 0x00, 0x00])
+            let size = body.count
+            header.append(contentsOf: [
+                UInt8((size >> 21) & 0x7F),
+                UInt8((size >> 14) & 0x7F),
+                UInt8((size >> 7) & 0x7F),
+                UInt8(size & 0x7F)
+            ])
+            header.append(body)
+            return header
+        }
+
+        // Case 1: UTF-16LE without trailing 0x00 0x00 (last byte is 0x00 high byte of 'n')
+        var bodyNoTerm = Data()
+        bodyNoTerm.append(utf16LEFrame(id: "TIT2", value: "My Heart Will Go On", withNullTerminator: false))
+        bodyNoTerm.append(utf16LEFrame(id: "TPE1", value: "Celine Dion", withNullTerminator: false))
+        bodyNoTerm.append(utf16LEFrame(id: "TALB", value: "Diamond Love the Song", withNullTerminator: false))
+        let tagsNoTerm = HeaderOnlyTagReader.parseID3(headerData: buildID3(bodyNoTerm))
+        XCTAssertEqual(tagsNoTerm.title, "My Heart Will Go On")
+        XCTAssertEqual(tagsNoTerm.artist, "Celine Dion")
+        XCTAssertEqual(tagsNoTerm.album, "Diamond Love the Song")
+
+        // Case 2: UTF-16LE with trailing 0x00 0x00 null terminator
+        var bodyWithTerm = Data()
+        bodyWithTerm.append(utf16LEFrame(id: "TIT2", value: "Saving All My Love For You", withNullTerminator: true))
+        bodyWithTerm.append(utf16LEFrame(id: "TPE1", value: "Whitney Houston", withNullTerminator: true))
+        let tagsWithTerm = HeaderOnlyTagReader.parseID3(headerData: buildID3(bodyWithTerm))
+        XCTAssertEqual(tagsWithTerm.title, "Saving All My Love For You")
+        XCTAssertEqual(tagsWithTerm.artist, "Whitney Houston")
+
+        // Case 3: UTF-16LE with stray odd trailing 0x00 byte
+        var oddFrame = utf16LEFrame(id: "TIT2", value: "How Do I Live", withNullTerminator: false)
+        oddFrame.append(0x00)
+        let oddSize = UInt32(Int(oddFrame.count) - 10)
+        oddFrame.replaceSubrange(4..<8, with: Self.uint32BE(oddSize))
+        let tagsOdd = HeaderOnlyTagReader.parseID3(headerData: buildID3(oddFrame))
+        XCTAssertEqual(tagsOdd.title, "How Do I Live")
+    }
+
     // MARK: - ArtworkCache Tests
 
     func testArtworkCacheSidecarNFCNFDMatchingAndPriority() async throws {

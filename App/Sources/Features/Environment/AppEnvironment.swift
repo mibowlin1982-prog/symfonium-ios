@@ -125,7 +125,7 @@ public final class AppEnvironment {
     private let artworkSchemaVersionKey = "com.olien.player.artworkSchemaVersion"
     private let currentArtworkSchemaVersion = 2
     private let metadataSchemaVersionKey = "com.olien.player.metadataSchemaVersion"
-    private let currentMetadataSchemaVersion = 4
+    private let currentMetadataSchemaVersion = 5
     private let libraryGroupSchemaVersionKey = "com.olien.player.libraryGroupSchemaVersion"
     private let currentLibraryGroupSchemaVersion = 2
     private var pendingScanServerIDs: Set<UUID> = []
@@ -213,22 +213,22 @@ public final class AppEnvironment {
                     try await database.dbWriter.write { db in
                         try db.execute(sql: """
                             UPDATE tracks
-                            SET remote_etag = '__rescan_v3__', modified_at = NULL
+                            SET remote_etag = '__rescan_v5__', modified_at = NULL
                             WHERE artist = 'Unknown Artist'
                                OR LOWER(file_path) LIKE '%.m4a'
                                OR LOWER(file_path) LIKE '%.mp4'
                                OR LOWER(file_path) LIKE '%.alac'
                                OR LOWER(file_path) LIKE '%.aac'
+                               OR LOWER(file_path) LIKE '%.mp3'
                             """)
                     }
                 } else {
-                    // v4: re-read only MP3 tracks missing artist metadata (large ID3v2 APIC > 128 KB fix).
+                    // v5: re-read all MP3 tracks to repair UTF-16LE ID3v2 titles/artists truncated by single-byte NUL trimming.
                     try await database.dbWriter.write { db in
                         try db.execute(sql: """
                             UPDATE tracks
-                            SET remote_etag = '__rescan_v4__', modified_at = NULL
-                            WHERE artist = 'Unknown Artist'
-                              AND LOWER(file_path) LIKE '%.mp3'
+                            SET remote_etag = '__rescan_v5__', modified_at = NULL
+                            WHERE LOWER(file_path) LIKE '%.mp3'
                             """)
                     }
                 }
