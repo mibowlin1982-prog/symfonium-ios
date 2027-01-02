@@ -101,10 +101,10 @@ public enum CueSheetParser {
         // 3. Common CJK & Western legacy encodings used in CD ripper CUE sheets
         let cfEncodings: [CFStringEncodings] = [
             .big5,
-            .DOSChineseTrad,
+            .dosChineseTrad,
             .GB_18030_2000,
             .shiftJIS,
-            .DOSJapanese
+            .dosJapanese
         ]
         for cfEnc in cfEncodings {
             let nsEncoding = String.Encoding(
