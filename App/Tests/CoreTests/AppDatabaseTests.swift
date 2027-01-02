@@ -367,7 +367,7 @@ final class AppDatabaseTests: XCTestCase {
     }
 
     func testPlaylistReorderTracksPersistsOrderAndCompactsPositions() async throws {
-        let appDB = try AppDatabase.inMemory()
+        let appDB = try AppDatabase.makeInMemory()
         let server = ServerProfile.synologyDS223Preset(
             primaryLANHost: "192.168.1.50",
             fallbackDDNSHost: "nas.synology.me",
