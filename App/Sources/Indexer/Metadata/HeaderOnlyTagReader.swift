@@ -345,15 +345,6 @@ public struct HeaderOnlyTagReader: Sendable {
         return UInt16(data[base]) | (UInt16(data[base + 1]) << 8)
     }
 
-    private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
-        guard offset + 4 <= data.count else { return 0 }
-        let base = data.startIndex + offset
-        return UInt32(data[base])
-            | (UInt32(data[base + 1]) << 8)
-            | (UInt32(data[base + 2]) << 16)
-            | (UInt32(data[base + 3]) << 24)
-    }
-
     // MARK: - FLAC Parser
 
     /// Parses FLAC `STREAMINFO`, `VORBIS_COMMENT`, and `PICTURE` metadata blocks from header bytes.
