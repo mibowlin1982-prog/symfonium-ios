@@ -1,4 +1,5 @@
 import AudioEngine
+import AVFoundation
 import Core
 import Foundation
 @preconcurrency import GoogleCast
@@ -46,11 +47,24 @@ public final class CastSessionCoordinator {
     private weak var audioEngine: AudioPlayerEngine?
     private let artworkCache: ArtworkCache?
     private let delegateBridge = CastSDKDelegateBridge()
+    private let keepAlive = CastBackgroundKeepAlive()
 
     private var positionSyncTask: Task<Void, Never>?
     private var isObservingSessionManager = false
     private weak var observedRemoteMediaClient: GCKRemoteMediaClient?
     private var activeSessionID: String?
+    nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
+
+    private var cachedArtworkHash: String?
+    private var cachedArtworkImage: UIImage?
+    private var lastNowPlayingSignature: NowPlayingSignature?
+    private var lastNowPlayingPushDate: Date?
+
+    private struct NowPlayingSignature: Equatable {
+        let trackID: UUID?
+        let isPlaying: Bool
+        let duration: TimeInterval
+    }
 
     /// Configures `GCKCastContext` once at app launch with `kGCKDefaultMediaReceiverApplicationID` (`CC1AD845`).
     public static func configureCastContext() {
@@ -58,6 +72,8 @@ public final class CastSessionCoordinator {
         let criteria = GCKDiscoveryCriteria(applicationID: defaultReceiverAppID)
         let options = GCKCastOptions(discoveryCriteria: criteria)
         options.physicalVolumeButtonsWillControlDeviceVolume = true
+        // Keep Cast session and control channel alive when the screen locks / app backgrounds.
+        options.suspendSessionsWhenBackgrounded = false
         // Custom SwiftUI picker manages discovery explicitly instead of relying on GCKUICastButton taps.
         options.disableDiscoveryAutostart = true
         options.startDiscoveryAfterFirstTapOnCastButton = false
@@ -80,8 +96,15 @@ public final class CastSessionCoordinator {
 
         Self.configureCastContext()
         attachSessionObservers()
+        attachLifecycleObservers()
         if let audioEngine {
             wireCastCallbacks(to: audioEngine)
+        }
+    }
+
+    deinit {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -204,11 +227,21 @@ public final class CastSessionCoordinator {
                     let currentState = context.sessionManager.connectionState
                     isConnecting = false
                     connectingDeviceID = nil
-                    lastError = "Unable to start Cast session (state=\(currentState.rawValue))."
-                    AppLogger.shared.error(
-                        "Cast",
-                        "startSession returned false for '\(device.friendlyName ?? "Chromecast")' (connState=\(currentState.rawValue))"
-                    )
+                    if currentState == .connecting {
+                        // Reset stuck GCKSessionManager state (.connecting) so the next tap can reconnect cleanly.
+                        AppLogger.shared.warning(
+                            "Cast",
+                            "startSession returned false for '\(device.friendlyName ?? "Chromecast")' while connState=1 (.connecting) — resetting via endSessionAndStopCasting(false)"
+                        )
+                        context.sessionManager.endSessionAndStopCasting(false)
+                        lastError = "Previous Cast connection was stuck. Connection reset — please tap the device again."
+                    } else {
+                        lastError = "Unable to start Cast session (state=\(currentState.rawValue))."
+                        AppLogger.shared.error(
+                            "Cast",
+                            "startSession returned false for '\(device.friendlyName ?? "Chromecast")' (connState=\(currentState.rawValue))"
+                        )
+                    }
                 }
                 return started
             }
@@ -225,6 +258,7 @@ public final class CastSessionCoordinator {
     }
 
     public func disconnect(stopCasting: Bool = true) {
+        keepAlive.stop(reason: "disconnect")
         guard GCKCastContext.isSharedInstanceInitialized() else { return }
         GCKCastContext.sharedInstance().sessionManager.endSessionAndStopCasting(stopCasting)
     }
@@ -253,7 +287,7 @@ public final class CastSessionCoordinator {
         options.resumeState = .play
         observedRemoteMediaClient?.seek(with: options)
         currentStreamPosition = max(0, position)
-        syncNowPlayingInfo()
+        syncNowPlayingInfo(force: true)
     }
 
     public func skipToNext() {
@@ -312,6 +346,43 @@ public final class CastSessionCoordinator {
     }
 
     // MARK: - SDK Observer Wiring
+
+    private func attachLifecycleObservers() {
+        let center = NotificationCenter.default
+        let backgroundObserver = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let connState = GCKCastContext.isSharedInstanceInitialized()
+                    ? GCKCastContext.sharedInstance().sessionManager.connectionState.rawValue
+                    : -1
+                AppLogger.shared.info(
+                    "Cast",
+                    "App entered background (connected=\(self.isConnected), proxy=\(self.isProxyRunning), keepAlive=\(self.keepAlive.isRunning), playerState=\(self.playerState.rawValue), connState=\(connState))"
+                )
+            }
+        }
+        let foregroundObserver = center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let connState = GCKCastContext.isSharedInstanceInitialized()
+                    ? GCKCastContext.sharedInstance().sessionManager.connectionState.rawValue
+                    : -1
+                AppLogger.shared.info(
+                    "Cast",
+                    "App entering foreground (connected=\(self.isConnected), proxy=\(self.isProxyRunning), keepAlive=\(self.keepAlive.isRunning), playerState=\(self.playerState.rawValue), connState=\(connState))"
+                )
+            }
+        }
+        lifecycleObservers = [backgroundObserver, foregroundObserver]
+    }
 
     private func attachSessionObservers() {
         guard !isObservingSessionManager else { return }
@@ -374,20 +445,19 @@ public final class CastSessionCoordinator {
 
         attachRemoteMediaClientObserver(session.remoteMediaClient)
         audioEngine?.handleCastDidConnect()
+        keepAlive.start(reason: "sessionStarted")
 
         let receiverAlreadyActive = (existingState == .playing || existingState == .buffering || existingState == .paused)
 
         Task {
             do {
-                if !isProxyRunning {
-                    _ = try await proxy.start()
-                    isProxyRunning = true
-                }
+                _ = try await proxy.start()
+                isProxyRunning = true
                 if !isSameActiveSession && !receiverAlreadyActive {
                     await syncCurrentQueueToCast(startPosition: savedLocalPosition, reason: "sessionStart")
                 }
                 startPositionSyncTimer()
-                syncNowPlayingInfo()
+                syncNowPlayingInfo(force: true)
             } catch {
                 isProxyRunning = false
                 lastError = error.localizedDescription
@@ -415,18 +485,18 @@ public final class CastSessionCoordinator {
 
         attachRemoteMediaClientObserver(session.remoteMediaClient)
         audioEngine?.handleCastDidConnect()
+        keepAlive.start(reason: "sessionResumed")
 
         Task {
             do {
-                if !isProxyRunning {
-                    _ = try await proxy.start()
-                    isProxyRunning = true
-                }
+                // Always verify/rebind proxy listener on resume in case iOS tore it down during sleep.
+                _ = try await proxy.start()
+                isProxyRunning = true
                 if let status = session.remoteMediaClient?.mediaStatus {
                     handleMediaStatusUpdated(status)
                 }
                 startPositionSyncTimer()
-                syncNowPlayingInfo()
+                syncNowPlayingInfo(force: true)
             } catch {
                 isProxyRunning = false
                 lastError = error.localizedDescription
@@ -456,6 +526,9 @@ public final class CastSessionCoordinator {
         observedRemoteMediaClient?.remove(delegateBridge)
         observedRemoteMediaClient = nil
         activeSessionID = nil
+        lastNowPlayingSignature = nil
+        lastNowPlayingPushDate = nil
+        keepAlive.stop(reason: "sessionFailedToStart")
 
         isConnecting = false
         connectingDeviceID = nil
@@ -495,6 +568,9 @@ public final class CastSessionCoordinator {
         observedRemoteMediaClient?.remove(delegateBridge)
         observedRemoteMediaClient = nil
         activeSessionID = nil
+        lastNowPlayingSignature = nil
+        lastNowPlayingPushDate = nil
+        keepAlive.stop(reason: "sessionEnded")
 
         isConnecting = false
         connectingDeviceID = nil
@@ -560,7 +636,7 @@ public final class CastSessionCoordinator {
             duration: currentDuration,
             isPlaying: isPlaying
         )
-        syncNowPlayingInfo()
+        syncNowPlayingInfo(force: true)
     }
 
     private func attachRemoteMediaClientObserver(_ client: GCKRemoteMediaClient?) {
@@ -586,42 +662,163 @@ public final class CastSessionCoordinator {
                     duration: self.currentDuration,
                     isPlaying: isPlaying
                 )
-                self.syncNowPlayingInfo()
+                self.syncNowPlayingInfo(force: false)
             }
         }
     }
 
-    private func syncNowPlayingInfo() {
+    private func syncNowPlayingInfo(force: Bool = false) {
         guard isConnected, let audioEngine else { return }
         let track = audioEngine.currentTrack ?? audioEngine.queue.currentTrack
-        let rate: Double = (playerState == .playing || playerState == .buffering) ? 1.0 : 0.0
+        let isPlaying = (playerState == .playing || playerState == .buffering)
+        let rate: Double = isPlaying ? 1.0 : 0.0
         let duration = currentDuration > 0 ? currentDuration : (track?.duration ?? 0)
+        let signature = NowPlayingSignature(trackID: track?.id, isPlaying: isPlaying, duration: duration)
+        let now = Date()
 
-        Task {
-            var artworkImage: UIImage?
-            if let track, let artworkCache {
-                let hash = track.artworkHash
-                    ?? ArtworkCache.albumHash(
-                        albumTitle: track.albumTitle,
-                        albumArtist: track.albumArtistName ?? track.artistName
-                    )
-                var cachedURL = await artworkCache.cachedArtworkURL(albumHash: hash, size: .nowPlaying1000)
+        if !force,
+           signature == lastNowPlayingSignature,
+           let lastPush = lastNowPlayingPushDate,
+           now.timeIntervalSince(lastPush) < 5.0 {
+            return
+        }
+
+        lastNowPlayingSignature = signature
+        lastNowPlayingPushDate = now
+        let position = currentStreamPosition
+        let targetTrackID = track?.id
+
+        let artworkHash: String? = track.map { t in
+            t.artworkHash
+                ?? ArtworkCache.albumHash(
+                    albumTitle: t.albumTitle,
+                    albumArtist: t.albumArtistName ?? t.artistName
+                )
+        }
+
+        if let artworkHash, artworkHash == cachedArtworkHash {
+            audioEngine.nowPlayingBridge.updateNowPlaying(
+                track: track,
+                elapsedTime: position,
+                duration: duration,
+                playbackRate: rate,
+                artworkImage: cachedArtworkImage
+            )
+            return
+        }
+
+        Task { [weak self] in
+            var loadedImage: UIImage?
+            if let artworkHash, let artworkCache = self?.artworkCache {
+                var cachedURL = await artworkCache.cachedArtworkURL(albumHash: artworkHash, size: .nowPlaying1000)
                 if cachedURL == nil {
-                    cachedURL = await artworkCache.cachedArtworkURL(albumHash: hash, size: .grid300)
+                    cachedURL = await artworkCache.cachedArtworkURL(albumHash: artworkHash, size: .grid300)
                 }
                 if let url = cachedURL,
                    let data = try? Data(contentsOf: url) {
-                    artworkImage = UIImage(data: data)
+                    loadedImage = UIImage(data: data)
                 }
             }
-            audioEngine.nowPlayingBridge.updateNowPlaying(
+            guard let self, self.isConnected, let engine = self.audioEngine else { return }
+            let currentID = (engine.currentTrack ?? engine.queue.currentTrack)?.id
+            guard currentID == targetTrackID else { return }
+            self.cachedArtworkHash = artworkHash
+            self.cachedArtworkImage = loadedImage
+            let livePlaying = (self.playerState == .playing || self.playerState == .buffering)
+            engine.nowPlayingBridge.updateNowPlaying(
                 track: track,
-                elapsedTime: currentStreamPosition,
-                duration: duration,
-                playbackRate: rate,
-                artworkImage: artworkImage
+                elapsedTime: self.currentStreamPosition,
+                duration: self.currentDuration > 0 ? self.currentDuration : (track?.duration ?? 0),
+                playbackRate: livePlaying ? 1.0 : 0.0,
+                artworkImage: loadedImage
             )
         }
+    }
+}
+
+// MARK: - Background Keep-Alive (Prevents iOS Lock-Screen Suspension of CastLocalStreamProxy)
+
+/// Plays a looped in-memory 1-second 8kHz 16-bit mono digital-silence WAV at `volume = 0.0`
+/// while a Chromecast session is active so iOS keeps the process, `CastLocalStreamProxy`,
+/// and Cast control channel alive when the screen is locked.
+@MainActor
+private final class CastBackgroundKeepAlive {
+    private static let silentWAVData: Data = makeSilentWAVData(sampleRate: 8_000, durationSeconds: 1)
+
+    private var player: AVAudioPlayer?
+    private(set) var isRunning: Bool = false
+
+    func start(reason: String) {
+        if isRunning, player?.isPlaying == true {
+            return
+        }
+
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(
+                .playback,
+                mode: .default,
+                policy: .longFormAudio,
+                options: []
+            )
+            try session.setActive(true)
+
+            let audioPlayer = try AVAudioPlayer(data: Self.silentWAVData, fileTypeHint: AVFileType.wav.rawValue)
+            audioPlayer.numberOfLoops = -1
+            audioPlayer.volume = 0.0
+            audioPlayer.prepareToPlay()
+            let started = audioPlayer.play()
+            player = audioPlayer
+            isRunning = started
+            AppLogger.shared.info("CastKeepAlive", "Started silent background keep-alive (ok=\(started), reason=\(reason))")
+        } catch {
+            isRunning = false
+            AppLogger.shared.error("CastKeepAlive", "Failed to start keep-alive (reason=\(reason)): \(error.localizedDescription)")
+        }
+    }
+
+    func stop(reason: String) {
+        guard player != nil || isRunning else { return }
+        player?.stop()
+        player = nil
+        isRunning = false
+        AppLogger.shared.info("CastKeepAlive", "Stopped silent background keep-alive (reason=\(reason))")
+    }
+
+    private static func makeSilentWAVData(sampleRate: UInt32, durationSeconds: UInt32) -> Data {
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let blockAlign = channels * (bitsPerSample / 8)
+        let byteRate = sampleRate * UInt32(blockAlign)
+        let dataSize = sampleRate * durationSeconds * UInt32(blockAlign)
+        let riffChunkSize = 36 + dataSize
+
+        var data = Data(capacity: Int(44 + dataSize))
+        data.append(contentsOf: "RIFF".utf8)
+        appendLE(riffChunkSize, to: &data)
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16), to: &data)
+        appendLE(UInt16(1), to: &data)
+        appendLE(channels, to: &data)
+        appendLE(sampleRate, to: &data)
+        appendLE(byteRate, to: &data)
+        appendLE(blockAlign, to: &data)
+        appendLE(bitsPerSample, to: &data)
+        data.append(contentsOf: "data".utf8)
+        appendLE(dataSize, to: &data)
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }
+
+    private static func appendLE(_ value: UInt16, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendLE(_ value: UInt32, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 }
 

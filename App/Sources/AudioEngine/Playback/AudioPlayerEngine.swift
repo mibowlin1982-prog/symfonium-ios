@@ -815,6 +815,7 @@ public final class AudioPlayerEngine {
     private var routeDisconnectPausedAt: Date?
     private var routeResumeTask: Task<Void, Never>?
     private var needsEngineResyncAfterConfigChange = false
+    private var lastPeriodicNowPlayingSyncAt: Date = .distantPast
     nonisolated(unsafe) private var engineConfigObserver: NSObjectProtocol?
 
     public init(
@@ -930,7 +931,12 @@ public final class AudioPlayerEngine {
     /// Sets the current track's Lock Screen / Control Center artwork image.
     public func setCurrentArtwork(_ image: UIImage?) {
         activeArtworkImage = image
-        let effectiveRate: Double = playbackState == .playing ? Double(playbackRate) : 0.0
+        let effectiveRate: Double
+        if isCastActive || playbackState == .casted {
+            effectiveRate = isCastPlaying ? 1.0 : 0.0
+        } else {
+            effectiveRate = playbackState == .playing ? Double(playbackRate) : 0.0
+        }
         syncNowPlaying(rate: effectiveRate)
     }
 
@@ -1096,7 +1102,9 @@ public final class AudioPlayerEngine {
         activeInputSource?.close()
         activeInputSource = nil
         playbackState = .casted
-        syncNowPlaying(rate: 0.0)
+        if !isCastPlaying {
+            syncNowPlaying(rate: 0.0)
+        }
     }
 
     /// Updates UI-visible track, elapsed time, duration, and play state from Chromecast status updates.
@@ -1176,7 +1184,16 @@ public final class AudioPlayerEngine {
             }
         }
 
-        nowPlayingBridge.onPlay = { [weak self] in self?.resume() }
+        nowPlayingBridge.onPlay = { [weak self] in
+            guard let self else { return }
+            if self.isCastActive {
+                if !self.isCastPlaying {
+                    self.onCastPlayPause?()
+                }
+                return
+            }
+            self.resume()
+        }
         nowPlayingBridge.onPause = { [weak self] in self?.pause() }
         nowPlayingBridge.onTogglePlayPause = { [weak self] in self?.togglePlayPause() }
         nowPlayingBridge.onNextTrack = { [weak self] in
@@ -1757,7 +1774,10 @@ public final class AudioPlayerEngine {
                     let current = self.seekOffsetSeconds + (Double(relativeSamples) / max(1, playerTime.sampleRate))
                     self.elapsedTime = max(0, current)
                     self.evaluateGaplessIfNeeded()
-                    self.syncNowPlaying(rate: Double(self.playbackRate))
+                    let now = Date()
+                    if now.timeIntervalSince(self.lastPeriodicNowPlayingSyncAt) >= 5.0 {
+                        self.syncNowPlaying(rate: Double(self.playbackRate))
+                    }
                 }
             }
         }
@@ -1778,6 +1798,7 @@ public final class AudioPlayerEngine {
     }
 
     private func syncNowPlaying(rate: Double) {
+        lastPeriodicNowPlayingSyncAt = Date()
         nowPlayingBridge.updateNowPlaying(
             track: currentTrack,
             elapsedTime: elapsedTime,

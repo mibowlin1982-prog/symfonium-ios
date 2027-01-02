@@ -153,8 +153,99 @@ final class CastLocalStreamProxyTests: XCTestCase {
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "opus"), "audio/ogg")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "webm"), "audio/webm")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "weba"), "audio/webm")
+        XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "aiff"), "audio/aiff")
+        XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "aif"), "audio/aiff")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "jpg"), "image/jpeg")
         XCTAssertEqual(CastLocalStreamProxy.mimeType(forExtension: "unknown"), "application/octet-stream")
+    }
+
+    // MARK: - Listener Health & Multi-Range Stream Helpers
+
+    func testListenerHealthStatusDetectsFailedCancelledAndNonReady() {
+        XCTAssertEqual(
+            CastLocalStreamProxy.listenerHealthStatus(
+                hasListener: true,
+                hasEndpoint: true,
+                isReady: true,
+                isFailed: false,
+                isCancelled: false
+            ),
+            .healthy
+        )
+        XCTAssertEqual(
+            CastLocalStreamProxy.listenerHealthStatus(
+                hasListener: true,
+                hasEndpoint: true,
+                isReady: false,
+                isFailed: true,
+                isCancelled: false
+            ),
+            .restartRequired(reason: "listener failed")
+        )
+        XCTAssertEqual(
+            CastLocalStreamProxy.listenerHealthStatus(
+                hasListener: true,
+                hasEndpoint: true,
+                isReady: false,
+                isFailed: false,
+                isCancelled: true
+            ),
+            .restartRequired(reason: "listener cancelled")
+        )
+        XCTAssertEqual(
+            CastLocalStreamProxy.listenerHealthStatus(
+                hasListener: true,
+                hasEndpoint: true,
+                isReady: false,
+                isFailed: false,
+                isCancelled: false
+            ),
+            .restartRequired(reason: "listener not ready")
+        )
+        XCTAssertEqual(
+            CastLocalStreamProxy.listenerHealthStatus(
+                hasListener: false,
+                hasEndpoint: true,
+                isReady: true,
+                isFailed: false,
+                isCancelled: false
+            ),
+            .restartRequired(reason: "not running")
+        )
+    }
+
+    func testBackToBackRangeClampingAndTransferSummary() {
+        let totalLength: Int64 = 12_451_840
+        let initial = CastLocalStreamProxy.buildStreamResponseHeader(
+            method: .get,
+            rangeHeader: "bytes=0-",
+            totalLength: totalLength,
+            mimeType: "audio/mp4"
+        )
+        XCTAssertEqual(initial.header.statusCode, 206)
+        XCTAssertEqual(initial.header.headerValue(for: "Content-Range"), "bytes 0-12451839/12451840")
+        XCTAssertEqual(initial.header.headerValue(for: "Content-Length"), "12451840")
+        XCTAssertEqual(initial.header.headerValue(for: "Access-Control-Allow-Origin"), "*")
+
+        let seek = CastLocalStreamProxy.buildStreamResponseHeader(
+            method: .get,
+            rangeHeader: "bytes=6225920-",
+            totalLength: totalLength,
+            mimeType: "audio/mp4"
+        )
+        XCTAssertEqual(seek.header.statusCode, 206)
+        XCTAssertEqual(seek.header.headerValue(for: "Content-Range"), "bytes 6225920-12451839/12451840")
+        XCTAssertEqual(seek.header.headerValue(for: "Content-Length"), "6225920")
+
+        let range = seek.byteRange!
+        XCTAssertEqual(range.clampedChunkLength(offset: 6_225_920, maxChunkSize: 256 * 1024), 256 * 1024)
+        XCTAssertEqual(range.clampedChunkLength(offset: 12_451_800, maxChunkSize: 256 * 1024), 40)
+        XCTAssertEqual(range.clampedChunkLength(offset: 12_451_840, maxChunkSize: 256 * 1024), 0)
+
+        let complete = CastStreamTransferSummary(requestedCount: 6_225_920, bytesSent: 6_225_920, terminationReason: "completed")
+        XCTAssertTrue(complete.isComplete)
+        let early = CastStreamTransferSummary(requestedCount: 6_225_920, bytesSent: 262_144, terminationReason: "emptyRead")
+        XCTAssertFalse(early.isComplete)
     }
 
     // MARK: - CORS & Zero-Length Range Safety

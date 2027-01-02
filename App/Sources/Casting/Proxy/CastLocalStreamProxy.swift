@@ -91,6 +91,36 @@ public struct CastByteRange: Sendable, Equatable {
     public var contentRangeHeader: String {
         "bytes \(start)-\(end)/\(totalLength)"
     }
+
+    /// Returns the number of bytes to read/write starting at `offset`, clamped to `maxChunkSize` and `end`.
+    public func clampedChunkLength(offset: Int64, maxChunkSize: Int) -> Int {
+        guard offset <= end, maxChunkSize > 0 else { return 0 }
+        let remaining = end - offset + 1
+        return Int(min(Int64(maxChunkSize), remaining))
+    }
+}
+
+/// Health classification for an existing `NWListener` before reusing it on `start()`.
+public enum CastListenerHealth: Sendable, Equatable {
+    case healthy
+    case restartRequired(reason: String)
+}
+
+/// Summary of an HTTP byte-range stream transfer for diagnostics and early-termination detection.
+public struct CastStreamTransferSummary: Sendable, Equatable {
+    public let requestedCount: Int64
+    public let bytesSent: Int64
+    public let terminationReason: String
+
+    public init(requestedCount: Int64, bytesSent: Int64, terminationReason: String) {
+        self.requestedCount = requestedCount
+        self.bytesSent = bytesSent
+        self.terminationReason = terminationReason
+    }
+
+    public var isComplete: Bool {
+        bytesSent >= requestedCount
+    }
 }
 
 /// Result of parsing an HTTP `Range` header against a known resource length.
@@ -371,7 +401,11 @@ public actor CastLocalStreamProxy {
     }
 
     public var isRunning: Bool {
-        listener != nil && currentEndpoint != nil
+        guard let listener, currentEndpoint != nil else { return false }
+        if case .ready = listener.state {
+            return true
+        }
+        return false
     }
 
     public var endpoint: CastProxyEndpoint? {
@@ -380,12 +414,62 @@ public actor CastLocalStreamProxy {
 
     // MARK: - Lifecycle
 
+    /// Evaluates whether an existing listener/endpoint pair can be reused or must be restarted.
+    public nonisolated static func listenerHealthStatus(
+        hasListener: Bool,
+        hasEndpoint: Bool,
+        isReady: Bool,
+        isFailed: Bool,
+        isCancelled: Bool
+    ) -> CastListenerHealth {
+        guard hasListener, hasEndpoint else {
+            return .restartRequired(reason: "not running")
+        }
+        if isFailed {
+            return .restartRequired(reason: "listener failed")
+        }
+        if isCancelled {
+            return .restartRequired(reason: "listener cancelled")
+        }
+        if !isReady {
+            return .restartRequired(reason: "listener not ready")
+        }
+        return .healthy
+    }
+
     /// Starts the proxy on an ephemeral port bound strictly to the active LAN IPv4 address (preferring `en0` Wi-Fi).
-    /// Coalesces concurrent callers, enforces a startup timeout, and generates a fresh per-session random UUID token.
+    /// Verifies an existing listener is still `.ready` (restarting cleanly if `.failed`/`.cancelled` after sleep/lock),
+    /// coalesces concurrent callers, enforces a startup timeout, and generates a fresh per-session random UUID token.
     @discardableResult
     public func start() async throws -> CastProxyEndpoint {
-        if let existing = currentEndpoint, listener != nil {
-            return existing
+        if let existing = currentEndpoint, let activeListener = listener {
+            let isReady: Bool
+            let isFailed: Bool
+            let isCancelled: Bool
+            switch activeListener.state {
+            case .ready:
+                isReady = true; isFailed = false; isCancelled = false
+            case .failed:
+                isReady = false; isFailed = true; isCancelled = false
+            case .cancelled:
+                isReady = false; isFailed = false; isCancelled = true
+            default:
+                isReady = false; isFailed = false; isCancelled = false
+            }
+
+            switch Self.listenerHealthStatus(
+                hasListener: true,
+                hasEndpoint: true,
+                isReady: isReady,
+                isFailed: isFailed,
+                isCancelled: isCancelled
+            ) {
+            case .healthy:
+                return existing
+            case .restartRequired(let reason):
+                AppLogger.shared.warning("CastProxy", "Restarting unhealthy listener (\(reason))")
+                resetDeadListener()
+            }
         }
         if let pending = pendingStartTask {
             return try await pending.value
@@ -474,11 +558,12 @@ public actor CastLocalStreamProxy {
                     box.resumeOnce {
                         continuation.resume(throwing: CastProxyError.listenerFailed(error.localizedDescription))
                     }
-                    Task { await self?.stop() }
+                    Task { await self?.handleListenerTerminalState(for: nwListener, description: error.localizedDescription) }
                 case .cancelled:
                     box.resumeOnce {
                         continuation.resume(throwing: CastProxyError.listenerFailed("Listener cancelled"))
                     }
+                    Task { await self?.handleListenerTerminalState(for: nwListener, description: "cancelled") }
                 default:
                     break
                 }
@@ -497,6 +582,39 @@ public actor CastLocalStreamProxy {
         self.currentEndpoint = endpoint
         AppLogger.shared.info("CastProxy", "Started on \(endpoint.baseURLString) (iface=\(matchedInterfaceName ?? "custom"))")
         return endpoint
+    }
+
+    /// Clears a dead/unhealthy listener and its connections while preserving `registeredTracks`
+    /// so queued tracks remain valid if `start()` rebinds after lock/sleep.
+    private func resetDeadListener() {
+        let cancelledTasks = activeTasks.count
+        let cancelledConnections = activeConnections.count
+
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        listener = nil
+
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
+
+        for connection in activeConnections.values {
+            connection.cancel()
+        }
+        activeConnections.removeAll()
+        currentEndpoint = nil
+
+        if cancelledTasks > 0 || cancelledConnections > 0 {
+            AppLogger.shared.info("CastProxy", "Reset dead listener (cancelledConns=\(cancelledConnections), cancelledTasks=\(cancelledTasks))")
+        }
+    }
+
+    private func handleListenerTerminalState(for target: NWListener, description: String) {
+        guard self.listener === target else { return }
+        AppLogger.shared.warning("CastProxy", "Active listener terminated (\(description)); clearing for restart on next start()")
+        resetDeadListener()
     }
 
     /// Stops the proxy listener, cancels all active connections & tasks, and clears the session token.
@@ -819,11 +937,11 @@ public actor CastLocalStreamProxy {
     }
 
     private func processConnection(_ connection: NWConnection, key: ObjectIdentifier) async {
-        var sentResponse = false
+        var shouldGracefulClose = false
         defer {
             activeTasks.removeValue(forKey: key)
             activeConnections.removeValue(forKey: key)
-            if !sentResponse {
+            if !shouldGracefulClose {
                 connection.cancel()
             }
         }
@@ -835,8 +953,8 @@ public actor CastLocalStreamProxy {
 
         guard request.method == .get || request.method == .head else {
             AppLogger.shared.warning("CastProxy", "Rejected method \(request.method.rawValue)")
-            sentResponse = await sendData(Self.buildMethodNotAllowedResponseHeader().serialized(), on: connection)
-            if sentResponse {
+            shouldGracefulClose = await sendData(Self.buildMethodNotAllowedResponseHeader().serialized(), on: connection)
+            if shouldGracefulClose {
                 await finishConnection(connection)
                 connection.cancel()
             }
@@ -846,8 +964,8 @@ public actor CastLocalStreamProxy {
         // Enforce per-session token on every route.
         guard Self.validateToken(request.route.token, expectedToken: currentEndpoint?.sessionToken) else {
             AppLogger.shared.warning("CastProxy", "Rejected unauthorized \(request.method.rawValue) request (403)")
-            sentResponse = await sendData(Self.buildForbiddenResponseHeader().serialized(), on: connection)
-            if sentResponse {
+            shouldGracefulClose = await sendData(Self.buildForbiddenResponseHeader().serialized(), on: connection)
+            if shouldGracefulClose {
                 await finishConnection(connection)
                 connection.cancel()
             }
@@ -856,15 +974,15 @@ public actor CastLocalStreamProxy {
 
         switch request.route {
         case .stream(_, let trackID, let fileExtension):
-            sentResponse = await handleStreamRequest(request, trackID: trackID, fileExtension: fileExtension, on: connection)
+            shouldGracefulClose = await handleStreamRequest(request, trackID: trackID, fileExtension: fileExtension, on: connection)
         case .artwork(_, let albumHash):
-            sentResponse = await handleArtworkRequest(request, albumHash: albumHash, on: connection)
+            shouldGracefulClose = await handleArtworkRequest(request, albumHash: albumHash, on: connection)
         case .notFound:
             AppLogger.shared.warning("CastProxy", "Route not found for \(request.method.rawValue)")
-            sentResponse = await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
+            shouldGracefulClose = await sendData(Self.buildNotFoundResponseHeader().serialized(), on: connection)
         }
 
-        if sentResponse && !Task.isCancelled {
+        if shouldGracefulClose && !Task.isCancelled {
             await finishConnection(connection)
         }
         connection.cancel()
@@ -902,7 +1020,14 @@ public actor CastLocalStreamProxy {
                 )
                 let headerSent = await sendData(header.serialized(), on: connection)
                 if headerSent && request.method == .get, let byteRange, totalLength > 0 {
-                    await streamLocalFile(handle: handle, range: byteRange, on: connection)
+                    let summary = await streamLocalFile(handle: handle, range: byteRange, on: connection)
+                    if !summary.isComplete {
+                        AppLogger.shared.warning(
+                            "CastProxy",
+                            "Stream ended early [local] ext=\(effectiveExt) sent=\(summary.bytesSent)/\(summary.requestedCount) reason=\(summary.terminationReason)"
+                        )
+                    }
+                    return summary.terminationReason != "clientDisconnected" && summary.terminationReason != "cancelled"
                 } else {
                     try? handle.close()
                 }
@@ -944,7 +1069,14 @@ public actor CastLocalStreamProxy {
         let headerSent = await sendData(header.serialized(), on: connection)
 
         if headerSent && request.method == .get, let byteRange {
-            await streamRemoteFile(provider: provider, path: track.filePath, range: byteRange, on: connection)
+            let summary = await streamRemoteFile(provider: provider, path: track.filePath, range: byteRange, on: connection)
+            if !summary.isComplete {
+                AppLogger.shared.warning(
+                    "CastProxy",
+                    "Stream ended early [remote] ext=\(effectiveExt) sent=\(summary.bytesSent)/\(summary.requestedCount) reason=\(summary.terminationReason)"
+                )
+            }
+            return summary.terminationReason != "clientDisconnected" && summary.terminationReason != "cancelled"
         }
         return headerSent
     }
@@ -988,28 +1120,47 @@ public actor CastLocalStreamProxy {
         return headerSent
     }
 
-    private func streamLocalFile(handle: FileHandle, range: CastByteRange, on connection: NWConnection) async {
+    private func streamLocalFile(handle: FileHandle, range: CastByteRange, on connection: NWConnection) async -> CastStreamTransferSummary {
         defer { try? handle.close() }
 
+        let requestedCount = range.contentLength
+        var bytesSent: Int64 = 0
         var offset = range.start
-        let end = range.end
-        while offset <= end && !Task.isCancelled {
-            let remaining = end - offset + 1
-            let chunkCount = Int(min(Int64(Self.streamChunkSize), remaining))
+        var reason = "completed"
+
+        while offset <= range.end {
+            if Task.isCancelled {
+                reason = "cancelled"
+                break
+            }
+            let chunkCount = range.clampedChunkLength(offset: offset, maxChunkSize: Self.streamChunkSize)
+            guard chunkCount > 0 else { break }
             do {
                 try handle.seek(toOffset: UInt64(offset))
                 guard let chunk = try handle.read(upToCount: chunkCount), !chunk.isEmpty else {
+                    reason = "emptyRead"
                     break
                 }
                 let payload = chunk.count > chunkCount ? Data(chunk.prefix(chunkCount)) : chunk
                 let sent = await sendData(payload, on: connection)
-                if !sent { break }
-                offset += Int64(payload.count)
+                if !sent {
+                    reason = Task.isCancelled ? "cancelled" : "clientDisconnected"
+                    break
+                }
+                let count = Int64(payload.count)
+                bytesSent += count
+                offset += count
             } catch {
                 AppLogger.shared.warning("CastProxy", "Local stream read failed at offset=\(offset): \(error.localizedDescription)")
+                reason = "readError"
                 break
             }
         }
+        return CastStreamTransferSummary(
+            requestedCount: requestedCount,
+            bytesSent: bytesSent,
+            terminationReason: reason
+        )
     }
 
     private func streamRemoteFile(
@@ -1017,20 +1168,35 @@ public actor CastLocalStreamProxy {
         path: String,
         range: CastByteRange,
         on connection: NWConnection
-    ) async {
+    ) async -> CastStreamTransferSummary {
+        let requestedCount = range.contentLength
+        var bytesSent: Int64 = 0
         var offset = range.start
-        let end = range.end
         var retriedCurrentOffset = false
-        while offset <= end && !Task.isCancelled {
-            let remaining = end - offset + 1
-            let chunkCount = Int(min(Int64(Self.streamChunkSize), remaining))
+        var reason = "completed"
+
+        while offset <= range.end {
+            if Task.isCancelled {
+                reason = "cancelled"
+                break
+            }
+            let chunkCount = range.clampedChunkLength(offset: offset, maxChunkSize: Self.streamChunkSize)
+            guard chunkCount > 0 else { break }
             do {
                 let chunk = try await provider.readRange(path: path, offset: offset, length: chunkCount)
-                if chunk.isEmpty { break }
+                if chunk.isEmpty {
+                    reason = "emptyRead"
+                    break
+                }
                 let payload = chunk.count > chunkCount ? Data(chunk.prefix(chunkCount)) : chunk
                 let sent = await sendData(payload, on: connection)
-                if !sent { break }
-                offset += Int64(payload.count)
+                if !sent {
+                    reason = Task.isCancelled ? "cancelled" : "clientDisconnected"
+                    break
+                }
+                let count = Int64(payload.count)
+                bytesSent += count
+                offset += count
                 retriedCurrentOffset = false
             } catch {
                 if !retriedCurrentOffset && !Task.isCancelled {
@@ -1040,9 +1206,15 @@ public actor CastLocalStreamProxy {
                     continue
                 }
                 AppLogger.shared.warning("CastProxy", "Remote stream aborted at offset=\(offset): \(error.localizedDescription)")
+                reason = Task.isCancelled ? "cancelled" : "readError"
                 break
             }
         }
+        return CastStreamTransferSummary(
+            requestedCount: requestedCount,
+            bytesSent: bytesSent,
+            terminationReason: reason
+        )
     }
 
     private func receiveHTTPHeader(from connection: NWConnection) async -> Data? {

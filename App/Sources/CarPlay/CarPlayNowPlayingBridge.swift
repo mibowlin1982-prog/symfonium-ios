@@ -492,7 +492,9 @@ public final class CarPlayNowPlayingBridge: NSObject, CPNowPlayingTemplateObserv
         switch state {
         case .playing:
             rate = Double(engine.playbackRate)
-        case .loading, .buffering, .paused, .idle, .casted, .error:
+        case .casted:
+            rate = engine.isCastPlaying ? 1.0 : 0.0
+        case .loading, .buffering, .paused, .idle, .error:
             rate = 0.0
         }
 

@@ -1,5 +1,6 @@
 import AudioToolbox
 import AVFoundation
+import MediaPlayer
 import os
 import UIKit
 import XCTest
@@ -435,6 +436,18 @@ final class PlaybackAndDSPTests: XCTestCase {
         XCTAssertTrue(AudioRouteChangePolicy.isExternalAudioOutput(.HDMI))
         XCTAssertFalse(AudioRouteChangePolicy.isExternalAudioOutput(.builtInSpeaker))
         XCTAssertFalse(AudioRouteChangePolicy.isExternalAudioOutput(.builtInReceiver))
+    }
+
+    // MARK: - NowPlayingBridge Tests
+
+    func testNowPlayingResolvedPlaybackState() {
+        XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: false, playbackRate: 0.0), .stopped)
+        XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: false, playbackRate: 1.0), .stopped)
+        XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: true, playbackRate: 0.0), .paused)
+        XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: true, playbackRate: -0.5), .paused)
+        XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: true, playbackRate: .nan), .paused)
+        XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: true, playbackRate: 1.0), .playing)
+        XCTAssertEqual(NowPlayingBridge.resolvedPlaybackState(hasTrack: true, playbackRate: 1.5), .playing)
     }
 }
 

@@ -18,6 +18,10 @@ public final class NowPlayingBridge {
 
     nonisolated(unsafe) private var commandTokens: [(MPRemoteCommand, Any)] = []
     private var isRegistered = false
+    private var lastArtworkImageID: ObjectIdentifier?
+    private weak var lastArtworkImage: UIImage?
+    private var lastMediaArtwork: MPMediaItemArtwork?
+    private var lastLoggedPlaybackState: MPNowPlayingPlaybackState?
 
     public init() {}
 
@@ -92,7 +96,27 @@ public final class NowPlayingBridge {
         isRegistered = false
     }
 
-    /// Updates `MPNowPlayingInfoCenter` metadata and playback timing.
+    /// Pure helper mapping track presence and playback rate to `MPNowPlayingPlaybackState`.
+    nonisolated public static func resolvedPlaybackState(
+        hasTrack: Bool,
+        playbackRate: Double
+    ) -> MPNowPlayingPlaybackState {
+        guard hasTrack else { return .stopped }
+        return playbackRate.isFinite && playbackRate > 0 ? .playing : .paused
+    }
+
+    private static func playbackStateLabel(_ state: MPNowPlayingPlaybackState) -> String {
+        switch state {
+        case .playing: return "playing"
+        case .paused: return "paused"
+        case .stopped: return "stopped"
+        case .interrupted: return "interrupted"
+        case .unknown: return "unknown"
+        @unknown default: return "unknown(\(state.rawValue))"
+        }
+    }
+
+    /// Updates `MPNowPlayingInfoCenter` metadata, playback timing, and explicit `playbackState`.
     public func updateNowPlaying(
         track: Track?,
         elapsedTime: TimeInterval,
@@ -102,16 +126,31 @@ public final class NowPlayingBridge {
     ) {
         let infoCenter = MPNowPlayingInfoCenter.default()
         guard let track else {
+            let stoppedState = Self.resolvedPlaybackState(hasTrack: false, playbackRate: 0.0)
             infoCenter.nowPlayingInfo = nil
+            infoCenter.playbackState = stoppedState
+            lastArtworkImageID = nil
+            lastArtworkImage = nil
+            lastMediaArtwork = nil
+            if lastLoggedPlaybackState != stoppedState {
+                lastLoggedPlaybackState = stoppedState
+                AppLogger.shared.info("NowPlaying", "state=stopped rate=0.00 elapsed=0.0s")
+            }
             return
         }
+
+        let safeDuration = duration.isFinite ? max(0, duration) : 0
+        let safeElapsed = elapsedTime.isFinite ? max(0, elapsedTime) : 0
+        let safeRate = playbackRate.isFinite ? playbackRate : 0.0
+        let resolvedState = Self.resolvedPlaybackState(hasTrack: true, playbackRate: safeRate)
 
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artistName,
-            MPMediaItemPropertyPlaybackDuration: max(0, duration),
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsedTime),
-            MPNowPlayingInfoPropertyPlaybackRate: playbackRate,
+            MPMediaItemPropertyPlaybackDuration: safeDuration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: safeElapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: safeRate,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
 
@@ -125,10 +164,33 @@ public final class NowPlayingBridge {
             info[MPMediaItemPropertyDiscNumber] = discNumber
         }
         if let artworkImage {
-            info[MPMediaItemPropertyArtwork] = Self.makeMediaArtwork(for: artworkImage)
+            let imageID = ObjectIdentifier(artworkImage)
+            if let cachedArtwork = lastMediaArtwork,
+               lastArtworkImageID == imageID,
+               lastArtworkImage === artworkImage {
+                info[MPMediaItemPropertyArtwork] = cachedArtwork
+            } else {
+                let artwork = Self.makeMediaArtwork(for: artworkImage)
+                lastArtworkImageID = imageID
+                lastArtworkImage = artworkImage
+                lastMediaArtwork = artwork
+                info[MPMediaItemPropertyArtwork] = artwork
+            }
+        } else {
+            lastArtworkImageID = nil
+            lastArtworkImage = nil
+            lastMediaArtwork = nil
         }
 
         infoCenter.nowPlayingInfo = info
+        infoCenter.playbackState = resolvedState
+        if lastLoggedPlaybackState != resolvedState {
+            lastLoggedPlaybackState = resolvedState
+            AppLogger.shared.info(
+                "NowPlaying",
+                "state=\(Self.playbackStateLabel(resolvedState)) rate=\(String(format: "%.2f", safeRate)) elapsed=\(String(format: "%.1f", safeElapsed))s"
+            )
+        }
     }
 
     // MARK: - Nonisolated MediaPlayer Callback Builders
